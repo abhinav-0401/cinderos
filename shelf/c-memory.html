@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C and memory · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="shelf-cmem">
+<div class="layout">
+<main class="lesson">
+  <p class="eyebrow">The shelf</p>
+  <h1>C and memory</h1>
+  <p class="lede">Sizes, alignment, padding, <code>char</code>'s sign, and pointers to fixed addresses: how C's types become bytes on RV32. Every number on this page was measured by a kernel running in QEMU, not taken from a book, because several of them differ between platforms (on your Mac, <code>long</code> and pointers are 8 bytes and <code>char</code> is signed).</p>
+
+  <h2 id="experiment">The experiment</h2>
+  <p>This <code>kmain.c</code> replaced the one in a copy of the Chapter 3 kernel (it uses <code>kprintf</code>). The last line powers QEMU off.</p>
+  <script type="text/x-code" data-lang="c" data-title="kmain.c (sizes experiment)">
+    /* sizes.c: measure C's sizes, alignments and layouts on RV32, inside QEMU. */
+    #include <stddef.h>
+    #include <stdint.h>
+    #include "kprintf.h"
+
+    struct padded  { char a; int b; char c; };
+    struct ordered { int b; char a; char c; };
+    struct withll  { char a; long long b; };
+    struct __attribute__((packed)) packed { char a; int b; char c; };
+
+    void kmain(void)
+    {
+        kprintf("char %u, short %u, int %u, long %u, long long %u, pointer %u, size_t %u\n",
+                (unsigned)sizeof(char), (unsigned)sizeof(short), (unsigned)sizeof(int),
+                (unsigned)sizeof(long), (unsigned)sizeof(long long),
+                (unsigned)sizeof(void *), (unsigned)sizeof(size_t));
+        kprintf("alignof: short %u, int %u, long long %u, double %u\n",
+                (unsigned)_Alignof(short), (unsigned)_Alignof(int),
+                (unsigned)_Alignof(long long), (unsigned)_Alignof(double));
+        kprintf("padded  {char a; int b; char c;}  sizeof %u, offsets a %u b %u c %u\n",
+                (unsigned)sizeof(struct padded), (unsigned)offsetof(struct padded, a),
+                (unsigned)offsetof(struct padded, b), (unsigned)offsetof(struct padded, c));
+        kprintf("ordered {int b; char a; char c;}  sizeof %u, offsets b %u a %u c %u\n",
+                (unsigned)sizeof(struct ordered), (unsigned)offsetof(struct ordered, b),
+                (unsigned)offsetof(struct ordered, a), (unsigned)offsetof(struct ordered, c));
+        kprintf("withll  {char a; long long b;}    sizeof %u, offsets a %u b %u\n",
+                (unsigned)sizeof(struct withll), (unsigned)offsetof(struct withll, a),
+                (unsigned)offsetof(struct withll, b));
+        kprintf("packed  {char a; int b; char c;}  sizeof %u, offsets a %u b %u c %u\n",
+                (unsigned)sizeof(struct packed), (unsigned)offsetof(struct packed, a),
+                (unsigned)offsetof(struct packed, b), (unsigned)offsetof(struct packed, c));
+
+        char plain = (char)200;
+        signed char sc = (signed char)200;
+        unsigned char x = 200, y = 100;
+        kprintf("(char)200 = %d, (signed char)200 = %d, unsigned char 200 + 100 = %d\n",
+                plain, sc, x + y);
+
+        uint32_t word = 0x11223344;
+        unsigned char *bytes = (unsigned char *)&word;
+        kprintf("0x11223344 in memory, lowest address first: %x %x %x %x\n",
+                bytes[0], bytes[1], bytes[2], bytes[3]);
+
+        *(volatile unsigned int *)0x100000 = 0x5555;   /* power off */
+    }
+  </script>
+  <script type="text/x-code" data-lang="out" data-tag="make run">
+    char 1, short 2, int 4, long 4, long long 8, pointer 4, size_t 4
+    alignof: short 2, int 4, long long 8, double 8
+    padded  {char a; int b; char c;}  sizeof 12, offsets a 0 b 4 c 8
+    ordered {int b; char a; char c;}  sizeof 8, offsets b 0 a 4 c 5
+    withll  {char a; long long b;}    sizeof 16, offsets a 0 b 8
+    packed  {char a; int b; char c;}  sizeof 6, offsets a 0 b 1 c 5
+    (char)200 = 200, (signed char)200 = -56, unsigned char 200 + 100 = 300
+    0x11223344 in memory, lowest address first: 44 33 22 11
+  </script>
+
+  <h2 id="sizes">Sizes on RV32 (ilp32)</h2>
+  <div class="table-wrap"><table>
+    <tr><th>Type</th><th>Bytes</th><th>Note</th></tr>
+    <tr><td><code>char</code></td><td>1</td><td>by definition</td></tr>
+    <tr><td><code>short</code></td><td>2</td><td></td></tr>
+    <tr><td><code>int</code>, <code>long</code></td><td>4</td><td>"ilp32": int, long and pointers are 32 bits</td></tr>
+    <tr><td><code>long long</code></td><td>8</td><td>two registers when passed (Chapter 3)</td></tr>
+    <tr><td>pointers, <code>size_t</code></td><td>4</td><td><code>size_t</code> is <code>unsigned int</code></td></tr>
+  </table></div>
+  <p>When a size must be exact (a device register, a page-table entry, an on-disk structure), use <code>&lt;stdint.h&gt;</code>'s <code>uint8_t</code>, <code>uint16_t</code>, <code>uint32_t</code>, <code>uint64_t</code>, and <code>uintptr_t</code> for an address held as an integer.</p>
+
+  <h2 id="char">char is unsigned here</h2>
+  <p>C leaves it to the platform whether plain <code>char</code> is signed. On RISC-V it's <b>unsigned</b>: <code>(char)200</code> is 200, while <code>(signed char)200</code> is −56 (200 − 256). clang agrees for our target: its predefined macros include <code>__CHAR_UNSIGNED__ 1</code> (<code>$LLVM/clang --target=riscv32-unknown-elf -dM -E -x c /dev/null</code>). On your Mac (arm64 macOS) <code>char</code> is signed. Code that must work everywhere uses <code>unsigned char</code> for bytes, as the UART driver and the string functions do. And note the last number of that line: <code>unsigned char</code> values are promoted to <code>int</code> before arithmetic, so 200 + 100 is 300, not 44.</p>
+
+  <h2 id="alignment">Alignment</h2>
+  <p>A type's <b>alignment</b> is the number its address should be a multiple of: 2 for <code>short</code>, 4 for <code>int</code> and pointers, 8 for <code>long long</code> and <code>double</code>. Hardware is built around aligned accesses: an aligned word never straddles two cache lines or two pages. The compiler keeps every variable aligned, and the linker script's <code>ALIGN(4)</code> does the same for sections. The stack is kept to 16, the largest alignment any type needs (<code>__BIGGEST_ALIGNMENT__ 16</code>).</p>
+  <h3 id="misaligned">What a misaligned access does</h3>
+  <p>The RISC-V specification lets hardware either handle a misaligned load or store (perhaps slowly) or trap. We tried both kinds on QEMU, from a 4-byte-aligned array <code>data</code> holding the bytes 11 22 33 44 55…:</p>
+  <script type="text/x-code" data-lang="out" data-tag="QEMU, -d int">
+    data at 0x80000828, misaligned lw from 0x80000829 gives 0x55443322
+    riscv_cpu_do_interrupt: hart:0, async:0, cause:00000004, epc:0x80000074, tval:0x80000829, desc=misaligned_load
+  </script>
+  <p>An ordinary <code>lw</code> from an odd address just worked on QEMU (bytes 22 33 44 55, little-endian). The atomic <code>amoadd.w</code> on the same address trapped: atomics must be aligned, always. Real hardware may trap on the plain <code>lw</code> too, or take hundreds of cycles to emulate it. Don't rely on QEMU's forgiveness.</p>
+
+  <h2 id="padding">Struct padding</h2>
+  <p>Struct members are laid out in the order written, each at the next offset that suits its alignment, and the struct's size is rounded up to a multiple of its strictest member, so arrays of it stay aligned. From the run:</p>
+  <ul>
+    <li><code>{char a; int b; char c;}</code>: <code>a</code> at 0, three bytes of padding, <code>b</code> at 4, <code>c</code> at 8, three more bytes of padding to make 12. Half the struct is padding.</li>
+    <li><code>{int b; char a; char c;}</code>: the same members, largest first: 0, 4, 5, size 8.</li>
+    <li><code>{char a; long long b;}</code>: <code>b</code> must be at a multiple of 8, so 7 bytes of padding; size 16.</li>
+    <li><code>__attribute__((packed))</code>: no padding at all (0, 1, 5, size 6), and <code>b</code> is misaligned: the compiler then accesses it a byte at a time. Use it only for formats you don't control, such as some on-disk structures.</li>
+  </ul>
+  <p>Padding bytes have no defined value: compare structs member by member, never with <code>memcmp</code>. When you design your filesystem's on-disk structures (Chapter 14), order members largest first and check sizes with <code>_Static_assert(sizeof(struct inode) == 64, "…")</code>.</p>
+
+  <h2 id="fixed">Pointers to fixed addresses</h2>
+  <p>A device register is at an address the hardware decided, not one the compiler chose. In C you write the address as an integer and convert it to a pointer:</p>
+  <script type="text/x-code" data-lang="c">
+    volatile unsigned char *uart = (volatile unsigned char *)0x10000000;
+    uart[5]                                   /* the byte at 0x10000005 (the UART's LSR) */
+    *(volatile unsigned int *)0x100000 = 0x5555;  /* one 32-bit store: QEMU powers off */
+  </script>
+  <p>The pointer's type decides the access: through an <code>unsigned char *</code>, <code>uart[5]</code> is a byte load (<code>lbu</code>) at base + 5; through an <code>unsigned int *</code>, it would be a word load at base + 20, since pointer arithmetic counts in elements. <code>volatile</code> makes every access in the source really happen, in order: <a href="../ch2/uart.html#volatile">Chapter 2</a> shows what clang does without it.</p>
+  <p>Linker-script symbols are the other kind of fixed address: declare them as <code>extern char name[];</code> and use the name as an address (<a href="../ch3/printf.html#layout">lesson 3.5</a>).</p>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where everything lives · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch0-map">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 0 · Lesson 2</p>
+  <h1>Where everything lives</h1>
+  <p class="lede">We ask a running computer what's at each address, find our kernel in its memory, and turn the machine off with one store.</p>
+  <p class="minutes">About 30 minutes. You need the <code>kernel.elf</code> from lesson 0.1.</p>
+
+  <p>Our kernel uses two addresses that I gave you without proof. 0x10000000 is where we write the letter, in <code>boot.S</code>. 0x80000000 is where the CPU finds our code, in the build command. A kernel that runs a whole machine needs to know where these come from. Today we get them from the machine itself.</p>
+  <p>An address on this CPU is 32 bits, so there are about four billion addresses. The board has 128 MiB of RAM, which uses one address in thirty-two. The rest can be given to other things: a small ROM, a timer, our serial port. The CPU doesn't decide what's at each address. It sends out an address and whatever is at that address responds. The board's designer decided what goes where, and that layout is called the <b>memory map</b>.</p>
+
+  <h2 id="ask">Reading the memory map from QEMU</h2>
+  <p>Go to <code>os/</code> and start the kernel:</p>
+  <div class="cmd"><span>qemu-system-riscv32 -machine virt -bios none -nographic -serial mon:stdio -kernel kernel.elf</span></div>
+  <p>The X appears, and the CPU is now running our <code>hang</code> loop, so the machine stays in a steady state we can inspect. Open the monitor again with <kbd>Ctrl</kbd>+<kbd>A</kbd> and then <kbd>C</kbd>, and print the memory tree with <code>-f</code> for “flattened”. It prints several views of the map. The one the CPU sees is headed <code>AS "memory"</code>:</p>
+  <script type="text/x-code" data-lang="out" data-tag="QEMU monitor" data-note="some lines cut" data-hl="10,14">
+    (qemu) info mtree -f
+     AS "memory", root: system
+     AS "cpu-memory-0", root: system
+     Root memory region: system
+      0000000000001000-000000000000ffff (prio 0, rom): riscv_virt_board.mrom
+      0000000000100000-0000000000100fff (prio 0, i/o): riscv.sifive.test
+      0000000002000000-0000000002003fff (prio 0, i/o): riscv.aclint.swi
+      0000000002004000-000000000200bfff (prio 0, i/o): riscv.aclint.mtimer
+      ...
+      0000000010000000-0000000010000007 (prio 0, i/o): serial
+      0000000010001000-00000000100011ff (prio 0, i/o): virtio-mmio
+      0000000010002000-00000000100021ff (prio 0, i/o): virtio-mmio
+      ...
+      0000000080000000-0000000087ffffff (prio 0, ram): riscv_virt_board.ram
+  </script>
+  <aside class="side">Why sixteen digits for a 32-bit machine? QEMU uses the same code for 64-bit machines. Ignore the first eight.</aside>
+  <p>Each line is a range of addresses and the device that responds there. Our first address is there with a name: <code>serial</code>, starting at 10000000. It has exactly eight addresses. We've used one, and in the next chapter we'll use another.</p>
+  <p>At the bottom is RAM, starting at 80000000. Our kernel is in its first few bytes. <code>mtimer</code> is the timer. Later it will let the kernel take the CPU back from a program that never gives it up. Disks connect through the <code>virtio-mmio</code> slots. At the top is a ROM, and the next lesson is about what's in it. (The lines I cut are in <a href="../shelf/toolbox.html#virt-map">the full map</a>.)</p>
+  <p>The listing looks crowded. Drawn to scale, almost all of the address space is empty:</p>
+  <figure class="sketch">
+    <svg viewBox="0 0 640 220" role="img" aria-label="All four billion addresses drawn to scale as a long strip. The ROM, timer and serial port are slivers near the left end. RAM is a narrow block starting exactly in the middle. Everything else is empty.">
+      <g class="ink">
+        <path d="M20 92 C170 89 330 95 480 91 C530 90 580 93 621 91 C623 106 619 124 621 138 C470 141 320 136 170 140 C120 141 70 138 20 139 C18 123 22 107 20 92Z"/>
+        <path d="M21 92 L21 139 M25 92 L25 139 M58 92 L58 139"/>
+        <path d="M320 91 C326 90 333 92 339 91 C340 107 338 123 339 139 C333 140 326 139 320 139 C319 123 321 107 320 91Z M323 136 L336 120 M321 124 L338 104 M321 110 L336 94"/>
+        <path d="M24 60 C23 68 24 76 23 84 M18 78 C20 81 22 84 23 86 C25 83 27 80 29 78"/>
+        <path d="M96 172 C86 168 70 160 61 146 M60 156 C60 152 60 149 60 145 C64 146 67 148 70 150"/>
+        <path d="M330 60 C329 68 330 76 329 84 M323 77 C325 80 327 83 329 86 C331 83 333 80 335 77"/>
+      </g>
+      <g>
+        <text class="small left" x="18" y="48">ROM, switch, timer</text>
+        <text class="small" x="136" y="180">serial</text>
+        <text class="small hot" x="330" y="48">RAM: all 128 MiB</text>
+        <text class="small dim" x="190" y="121">empty</text><text class="small dim" x="480" y="121">empty</text>
+        <text class="small left" x="20" y="212">0</text><text class="small" x="330" y="172">0x80000000</text><text class="small" x="598" y="172">4 GiB</text>
+      </g>
+    </svg>
+  </figure>
+
+  <h2 id="why">Why RAM starts in the middle</h2>
+  <p>If you designed this layout yourself, you'd probably put RAM at 0. On the 6502 there was no choice. Its fastest instructions only reach the first 256 bytes, so RAM had to be at the bottom. It reads its start address from 0xFFFC, so ROM had to be at the top. The devices went in between, wherever each manufacturer chose.</p>
+  <p>RISC-V has no special addresses, so the board's designers could choose. Two reasons led them away from 0. The first is room to grow. 0x80000000 is exactly halfway through the address range: the first address with the top bit set. With devices in the lower half and RAM in the upper half, RAM can grow up to 2 GiB without running into a device, and it always starts at the same address. So our kernel can be built for 0x80000000 without knowing how much RAM the machine has.</p>
+  <p>The second reason is <code>NULL</code>. In C, a null pointer is 0. If RAM started at 0, a store through a null pointer would succeed. It would overwrite whatever was at address 0, and the bug would show up later somewhere unrelated. With nothing at 0, the CPU raises an error at the exact instruction that did the store.</p>
+  <aside class="side">This is a convention, not a rule. SiFive, who made some of the first RISC-V chips, put RAM at 0x80000000, and QEMU's board copies them. Some newer boards start RAM at 0x40000000.</aside>
+
+  <h2 id="find">Our kernel in memory</h2>
+  <p>If our kernel is at the start of RAM, we should be able to see it. The monitor command <code>xp</code> reads physical memory, and <code>/4wx</code> means four words, in hex:</p>
+  <script type="text/x-code" data-lang="out" data-tag="QEMU monitor">
+    (qemu) xp /4wx 0x80000000
+    0000000080000000: 0x100002b7 0x05800313 0x00628023 0x0000006f
+  </script>
+  <p>Leave QEMU running. In a second terminal, go to <code>os/</code> and disassemble <code>kernel.elf</code> as we did last time:</p>
+  <script type="text/x-code" data-lang="term" data-note="the first lines cut">
+    $ $LLVM/llvm-objdump -d kernel.elf
+    80000000 <_start>:
+    80000000: 100002b7     	lui	t0, 0x10000
+    80000004: 05800313     	li	t1, 0x58
+    80000008: 00628023     	sb	t1, 0x0(t0)
+
+    8000000c <hang>:
+    8000000c: 0000006f     	j	0x8000000c <hang>
+  </script>
+  <p>The same four numbers: one copy in a file on your Mac, the other in the memory of the running machine. Nothing marks those sixteen bytes as code. They run only because the program counter points at them. Here are the next four words, and address 0:</p>
+  <script type="text/x-code" data-lang="out" data-tag="QEMU monitor">
+    (qemu) xp /4wx 0x80000010
+    0000000080000010: 0x00000000 0x00000000 0x00000000 0x00000000
+    (qemu) xp /1wx 0
+    0000000000000000: Cannot access memory
+  </script>
+  <p>The words after our code are zeros, because QEMU clears RAM before starting. Real RAM starts with random values, so soon our kernel will have to clear memory itself. And address 0 can't be read, as the map showed: nothing is there.</p>
+  <p>Now a device instead of memory. The timer keeps a counter at 0x0200bff8 that keeps going up. Read it twice:</p>
+  <script type="text/x-code" data-lang="out" data-tag="QEMU monitor" data-note="your numbers will differ">
+    (qemu) xp /1wx 0x0200bff8
+    000000000200bff8: 0x01db4420
+    (qemu) xp /1wx 0x0200bff8
+    000000000200bff8: 0x0247c01e
+  </script>
+  <p>Same address, two different values, and nothing stored anything there in between. A store to a device can print a letter. A load from a device can return a new value each time. Type <code>quit</code>.</p>
+
+  <h2 id="off">The off switch</h2>
+  <p>The map has a line <code>riscv.sifive.test</code> at 0x100000. This device lets test programs end by turning the machine off. Writing the 32-bit value 0x5555 to it does that. Let's try it. This change is temporary, so be ready to undo it:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="temporary: change 3 lines" data-dim="1">
+_start:
+    li   t0, 0x100000
+    li   t1, 0x5555
+    sw   t1, 0(t0)
+  </script>
+  <p>It's the program you already have, with a different address and value, and <code class="i">sw</code> to store a whole word instead of <code>sb</code> for a byte. Build it with the command from lesson 0.1 and run it. No X this time. QEMU just exits, and you're back at your shell without pressing a key.</p>
+  <p>One store prints a letter, and another turns the machine off. It's the same instruction. The only difference is the address, and the board decides what each address does. Now change the three lines back, build again, and check that the X is back.</p>
+
+  <h2 id="tree">The device tree</h2>
+  <p>Now the addresses come from QEMU instead of from me. But they're still typed into our source, which ties the kernel to this one board. Linux runs on thousands of boards, and it doesn't keep a list of where each one puts its serial port. Instead, before the kernel starts, something puts a description of the hardware in RAM: a <b>device tree</b>. On our board it's near the top of RAM. Start the kernel and look:</p>
+  <script type="text/x-code" data-lang="out" data-tag="QEMU monitor">
+    (qemu) xp /1wx 0x87e00000
+    0000000087e00000: 0xedfe0dd0
+  </script>
+  <aside class="side">Why backwards? RISC-V, like the 6502, stores the lowest byte of a number first. The device tree format stores the highest byte first. So the bytes <code>d0 0d fe ed</code>, read as a RISC-V word, come out as <code>edfe0dd0</code>.</aside>
+  <p>Every device tree starts with the bytes <code>d0 0d fe ed</code>. Further on there's an entry for our serial port, with its address and the chip model:</p>
+  <script type="text/x-code" data-lang="out" data-tag="device tree" data-note="decoded, most of it cut">
+    serial@10000000 {
+        reg = <0x00 0x10000000 0x00 0x100>;
+        compatible = "ns16550a";
+    };
+  </script>
+  <p>We'll read it properly in Chapter 7, when we need to know how much RAM there is. Until then our addresses stay hard-coded. (To see the whole tree now, the toolbox has <a href="../shelf/toolbox.html#dtc">the two commands</a>.) But I just used another hard-coded address: 0x87e00000. How does a kernel know where the device tree is? Something has to tell it before the kernel's first instruction runs. The next lesson shows what.</p>
+
+  <section class="task" data-id="ch0-map-task">
+    <h3>Before you go on</h3>
+    <p>Make sure the temporary change is undone. <code>python3 check.py ch0</code>, run from the course folder, still expects the X.</p>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <p>Add <code>-m 64M</code> to the QEMU command to halve the RAM. Before you run it, write down the first and last addresses of RAM, and what <code>xp /1wx 0x87e00000</code> will print. Then check all three.</p>
+      <details class="answer"><summary>Answer</summary>
+        <p>RAM still starts at 80000000 and now ends at 83ffffff, so 0x87e00000 gives “Cannot access memory”. The device tree has moved down to 0x83e00000. A kernel with the tree's address hard-coded would break here.</p></details></li>
+    <p>What does this board do if you store 0x7777 to the off switch? Guess first.</p>
+      <details class="answer"><summary>Answer</summary><p>It resets. The CPU starts again from the beginning and runs your kernel from the top, which resets it again, for ever. If the code that prints the X is still before the store, you'll get a screen full of X's.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

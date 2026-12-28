@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RISC-V simulator playground · CinderOS</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/rvsim.css">
+<style>
+  :root {
+    --bg: #1b1c1f; --surface: #232428; --surface-2: #2b2c31; --text: #e6e6e3; --muted: #a0a19c;
+    --border: #36373d; --accent: #e0894a; --good: #6cc58a; --bad: #ef6f6c; --warn: #e3b35b;
+    --code-bg: #1f2023;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  html { background: var(--bg); color: var(--text); }
+  body { margin: 0 auto; max-width: 1240px; padding: 24px 20px 80px;
+         font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  h1 { font-size: 1.7rem; margin: 0 0 .3rem; }
+  h1 span { color: var(--accent); }
+  h2 { font-size: 1.2rem; margin: 2.6rem 0 .4rem; border-top: 1px solid var(--border); padding-top: 1.4rem; }
+  p { max-width: 75ch; margin: .4rem 0 .9rem; }
+  code { font-family: var(--mono); font-size: .92em; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+  .lede { color: var(--muted); }
+  .pair { display: grid; gap: 18px; }
+  .pair h3 { font-size: 1rem; margin: .6rem 0 .3rem; }
+  .pair h3.bad { color: var(--bad); }
+  .pair h3.good { color: var(--good); }
+  #events { font-family: var(--mono); font-size: .85rem; color: var(--good); min-height: 1.4em; }
+  kbd { font-family: var(--mono); font-size: .85em; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; background: var(--surface); }
+</style>
+</head>
+<body>
+<h1><span>RISC-V</span> simulator playground</h1>
+<p class="lede">Every program below runs in your browser on a simulated 32-bit RISC-V CPU. Press <b>Step</b>
+(or <kbd>n</kbd>) to run one instruction and <b>Back</b> (<kbd>b</kbd>) to undo it; <b>Run</b> (<kbd>F5</kbd>)
+goes to the end. Edit any program: your changes are kept in this browser until you press <b>Restore original</b>.</p>
+<p class="lede">Memory: your code starts at <code>0x80000000</code> (where QEMU's <code>virt</code> machine starts too),
+<code>.data</code> at <code>0x80001000</code>, and <code>sp</code> starts at <code>0x80010000</code>, the top of 64 KiB of RAM.</p>
+<div id="events" aria-live="polite"></div>
+
+<h2>1. Add two registers</h2>
+<p>Put two numbers in registers, add them, and ask the pretend operating system to print the result.</p>
+<div class="rvsim" data-id="pg-add" data-check='{"regs":{"a0":42},"output":"42"}' data-show="regs,output">
+  <script type="text/plain">
+    # Add two numbers.
+    _start:
+        li   a0, 20          # a0 = 20
+        li   a1, 22          # a1 = 22
+        add  a0, a0, a1      # a0 = a0 + a1
+        li   a7, 1           # pretend OS service 1: print the integer in a0
+        ecall
+        li   a7, 10          # pretend OS service 10: exit
+        ecall
+  </script>
+</div>
+
+<h2>2. Sum 1 to 10 with a loop</h2>
+<p>A loop is a backwards branch: <code>ble</code> jumps back to <code>loop</code> while <code>t0 &lt;= t1</code>.</p>
+<div class="rvsim" data-id="pg-sum" data-check='{"regs":{"a0":55},"output":"55"}' data-show="regs,output">
+  <script type="text/plain">
+    # sum = 1 + 2 + ... + 10
+    _start:
+        li   t0, 1           # i = 1
+        li   t1, 10          # the last value of i
+        li   a0, 0           # sum = 0
+    loop:
+        add  a0, a0, t0      # sum = sum + i
+        addi t0, t0, 1       # i = i + 1
+        ble  t0, t1, loop    # go round again while i <= 10
+        li   a7, 1           # print sum
+        ecall
+        li   a7, 10          # exit
+        ecall
+  </script>
+</div>
+
+<h2>3. An array in .data: load, change, store</h2>
+<p>Walk through five words with a pointer, add them up, double each one in place, then store the total.
+Watch the Memory panel: each <code>sw</code> lights up the word it changed.</p>
+<div class="rvsim" data-id="pg-array" data-check='{"regs":{"a0":14},"mem":{"0x80001000":[6,2,8,2,10,14]}}' data-show="regs,memory,output">
+  <script type="text/plain">
+        .data
+    nums:   .word 3, 1, 4, 1, 5      # five 32-bit words, at 0x80001000
+    total:  .word 0                  # filled in by the program
+
+        .text
+    _start:
+        la   t0, nums        # t0 = the address of nums[0]
+        li   t1, 5           # how many words are left
+        li   a0, 0           # running total
+    1:  lw   t2, 0(t0)       # t2 = the word t0 points at
+        add  a0, a0, t2      # total += it
+        slli t2, t2, 1       # double it (shift left by one bit)...
+        sw   t2, 0(t0)       # ...and store it back
+        addi t0, t0, 4       # move to the next word: 4 bytes further on
+        addi t1, t1, -1
+        bnez t1, 1b          # 1b = the nearest "1:" label backwards
+        la   t0, total
+        sw   a0, 0(t0)       # total = 14
+        li   a7, 10          # exit
+        ecall
+  </script>
+</div>
+
+<h2>4. A leaf function: call and ret</h2>
+<p><code>call</code> jumps to the function and puts the return address in <code>ra</code>; <code>ret</code> jumps back to it.
+<code>square</code> calls nobody, so it is a <i>leaf</i>: it needs no stack frame at all.</p>
+<div class="rvsim" data-id="pg-leaf" data-check='{"regs":{"a0":81,"sp":2147549184}}' data-show="regs,stack,output">
+  <script type="text/plain">
+    _start:
+        li   a0, 9           # the argument goes in a0
+        call square          # ra = the address of the next line; jump to square
+        li   a7, 10          # back here with the result in a0: exit
+        ecall
+
+    # square(x): returns x * x in a0
+    square:
+        mul  a0, a0, a0
+        ret                  # jump to the address in ra
+  </script>
+</div>
+
+<h2>5. A non-leaf function must save ra</h2>
+<p><code>twice_square</code> calls <code>square</code>. That inner <code>call</code> overwrites <code>ra</code>, so
+<code>twice_square</code> must save its own return address on the stack first, and load it back before <code>ret</code>.
+The version on the right forgets. Step through it and watch <code>ra</code>: after the inner call it points at
+<code>slli</code>, so <code>ret</code> jumps back there, and again, and again. Run stops it after 100,000 steps.</p>
+<div class="pair">
+  <div>
+    <h3 class="good">Correct: saves ra</h3>
+    <div class="rvsim" data-id="pg-nonleaf" data-check='{"output":"98\n","regs":{"sp":2147549184}}' data-show="regs,stack,output">
+      <script type="text/plain">
+        _start:
+            li   a0, 7
+            call twice_square    # a0 = 2 * 7 * 7
+            li   a7, 1           # print it
+            ecall
+            li   a0, '\n'
+            li   a7, 11          # print a newline character
+            ecall
+            li   a7, 10          # exit
+            ecall
+
+        # twice_square(x) = 2 * square(x)
+        twice_square:
+            addi sp, sp, -16     # reserve 16 bytes of stack (sp stays 16-byte aligned)
+            sw   ra, 12(sp)      # save our return address: the call below overwrites ra
+            call square          # a0 = x * x
+            slli a0, a0, 1       # a0 = 2 * a0
+            lw   ra, 12(sp)      # get our return address back
+            addi sp, sp, 16      # give the 16 bytes back
+            ret
+
+        square:
+            mul  a0, a0, a0
+            ret
+      </script>
+    </div>
+  </div>
+  <div>
+    <h3 class="bad">Broken: forgets to save ra</h3>
+    <div class="rvsim" data-id="pg-nonleaf-broken" data-show="regs,stack,output">
+      <script type="text/plain">
+        _start:
+            li   a0, 7
+            call twice_square    # a0 = 2 * 7 * 7 ... or so we hope
+            li   a7, 1
+            ecall
+            li   a7, 10
+            ecall
+
+        # BROKEN: calls another function but never saves ra.
+        twice_square:
+            call square          # this sets ra = the address of the slli below
+            slli a0, a0, 1
+            ret                  # ...so this jumps to the slli, for ever
+
+        square:
+            mul  a0, a0, a0
+            ret
+      </script>
+    </div>
+  </div>
+</div>
+
+<h2>6. Recursion: factorial(5) builds a tower of frames</h2>
+<p>Each call to <code>fact</code> pushes a 16-byte frame holding its saved <code>ra</code> and <code>s0</code>.
+Step through and watch the Stack panel: five frames pile up, then come off one by one as each call returns.</p>
+<div class="rvsim" data-id="pg-fact" data-check='{"output":"120\n","regs":{"sp":2147549184}}' data-show="regs,stack,output">
+  <script type="text/plain">
+    # fact(n) = n * fact(n - 1), and fact(0) = 1
+    _start:
+        li   a0, 5
+        call fact            # a0 = fact(5)
+        li   a7, 1           # print the integer in a0
+        ecall
+        li   a0, '\n'
+        li   a7, 11          # print the character in a0
+        ecall
+        li   a7, 10          # exit
+        ecall
+
+    fact:
+        addi sp, sp, -16     # reserve a 16-byte frame
+        sw   ra, 12(sp)      # save the return address: the call below overwrites ra
+        sw   s0, 8(sp)       # save s0: we are about to use it, and it is callee-saved
+        mv   s0, a0          # s0 = n, which must survive the call
+        li   a0, 1           # the answer if n == 0
+        beqz s0, 1f          # fact(0) = 1: skip the recursive call
+        addi a0, s0, -1      # the argument: n - 1
+        call fact            # a0 = fact(n - 1)
+        mul  a0, s0, a0      # a0 = n * fact(n - 1)
+    1:
+        lw   s0, 8(sp)       # restore s0 for our caller
+        lw   ra, 12(sp)      # restore our return address
+        addi sp, sp, 16      # release the frame
+        ret
+  </script>
+</div>
+
+<h2>7. Print a string</h2>
+<p><code>.asciz</code> stores the bytes of the text followed by a zero byte. The pretend OS prints bytes until it meets that zero.</p>
+<div class="rvsim" data-id="pg-hello" data-check='{"output":"Hello from RISC-V!\n"}' data-show="regs,memory,output">
+  <script type="text/plain">
+        .data
+    msg:    .asciz "Hello from RISC-V!\n"
+
+        .text
+    _start:
+        la   a0, msg         # a0 = the address of the first byte of the string
+        li   a7, 4           # pretend OS service 4: print the string at a0
+        ecall
+        li   a7, 10          # exit
+        ecall
+  </script>
+</div>
+
+<script src="assets/rvsim.js"></script>
+<script>
+  // The course's progress code listens for this event; here we just show it.
+  document.addEventListener('rvsim:pass', (e) => {
+    document.getElementById('events').textContent = 'rvsim:pass event received from ' + e.detail.id;
+  });
+</script>
+</body>
+</html>

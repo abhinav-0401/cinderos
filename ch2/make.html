@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A Makefile · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch2-make">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 2 · Lesson 4</p>
+  <h1>A Makefile</h1>
+  <p class="lede">The build command is now over 150 characters long, and it compiles every file every time. We write a Makefile, so that <code>make</code> builds the kernel and rebuilds only the files that changed.</p>
+  <p class="minutes">About 30 minutes.</p>
+
+  <p>Typing the command was fine for one assembly file. Now there are four source files, a linker script and eight flags, and a typo in any of them gives a confusing error. The kernel will grow to dozens of files. Compiling all of them after every small change would get slow, and most of that work would be repeated for nothing.</p>
+  <p><a href="../shelf/toolbox.html#make"><code>make</code></a> fixes both. You describe each file you want, what it's made from, and the command that makes it. <code>make</code> runs a command only if the file it makes is older than something it's made from.</p>
+
+  <h2 id="rule">The rule for kernel.elf</h2>
+  <p>We start with the file we want in the end. Create <code>os/Makefile</code>:</p>
+  <script type="text/x-code" data-lang="make" data-title="os/Makefile" data-note="create new file" data-weave="new">
+# Makefile for CinderOS. `make` builds kernel.elf, `make run` boots it.
+
+kernel.elf: $(OBJS) kernel.ld
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS)
+  </script>
+  <p>This is a <b>rule</b>. Before the colon is the <b>target</b>, the file this rule makes. After it are the <b>prerequisites</b>, the files it's made from. The next line is the <b>recipe</b>, the command that makes it. The recipe must start with a real Tab character. With spaces, <code>make</code> stops with “missing separator”. If your editor turns Tabs into spaces, switch that off for Makefiles.</p>
+  <p><code>$(NAME)</code> is the value of a variable, and <code>$@</code> is the target, here <code>kernel.elf</code>. <code>OBJS</code> will be the list of object files, one <code>.o</code> for each source file. An object file is one source file, compiled but not yet linked. The recipe links them into <code>kernel.elf</code>. <code>kernel.ld</code> is a prerequisite too, so editing the script relinks the kernel.</p>
+
+  <h2 id="vars">The variables</h2>
+  <p>Now the variables the rule uses. They go above it:</p>
+  <script type="text/x-code" data-lang="make" data-title="os/Makefile" data-note="after the first line, add 12 lines" data-weave="in" data-dim="1,15">
+# Makefile for CinderOS. `make` builds kernel.elf, `make run` boots it.
+
+# Homebrew's LLVM isn't on your PATH, so we give its folder.
+LLVM    ?= /opt/homebrew/opt/llvm/bin
+CC      := $(LLVM)/clang
+
+CFLAGS  := --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 \
+           -ffreestanding -nostdlib -O2 -g -Wall -Wextra
+LDFLAGS := -fuse-ld=lld -Wl,-T,kernel.ld
+
+# Every .S and .c file in this folder is part of the kernel.
+SRCS    := $(wildcard *.S) $(wildcard *.c)
+OBJS    := $(patsubst %.S,%.o,$(patsubst %.c,%.o,$(SRCS)))
+
+kernel.elf: $(OBJS) kernel.ld
+  </script>
+  <p><code>:=</code> sets a variable. <code>?=</code> sets it only if it isn't set already, so an <code>LLVM</code> you exported in your shell wins. A backslash at the end of a line continues it on the next.</p>
+  <p><code>CFLAGS</code> has three flags we haven't used. <code>-g</code> adds debugging information: it stays in the file and isn't loaded, and lets tools match instructions to lines of C. <code>-Wall -Wextra</code> turn on most of clang's warnings. In a kernel, a warning is often a crash that hasn't happened yet.</p>
+  <p><code>$(wildcard *.S)</code> is the list of files that match the pattern, so a new file in <code>os/</code> joins the kernel without a change here. <code>$(patsubst %.c,%.o,...)</code> rewrites each name: <code>%</code> stands for the part that stays. Read the <code>OBJS</code> line from the inside out: <code>kmain.c</code> becomes <code>kmain.o</code>, then <code>boot.S</code> becomes <code>boot.o</code>.</p>
+  <p>That's everything the rule mentions. Try it. Delete the old <code>kernel.elf</code> first, then run <code>make</code> in <code>os/</code>:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="parts of it">
+/opt/homebrew/opt/llvm/bin/clang    -c -o boot.o boot.S
+boot.S:3:25: error: unexpected token in '.section' directive
+    .section .text.boot # kernel.ld puts this first, at 0x80000000
+                        ^
+...
+boot.S:13:5: error: unrecognized instruction mnemonic, did you mean: bl, fmla, ldar, mla?
+    la t1, __bss_end
+    ^
+...
+make: *** [boot.o] Error 1
+  </script>
+  <p>We never told <code>make</code> how to turn <code>boot.S</code> into <code>boot.o</code>, and it went ahead anyway. <code>make</code> has built-in rules for common cases. Its rule for <code>.S</code> files runs <code>$(CC)</code> without our <code>CFLAGS</code>, so clang assembled <code>boot.S</code> for your Mac's own processor. “Did you mean: bl, fmla” are Arm instructions. We need our own rules.</p>
+
+  <h2 id="patterns">Rules for object files</h2>
+  <p>One rule for each kind of source file. Add them at the end:</p>
+  <script type="text/x-code" data-lang="make" data-title="os/Makefile" data-note="add at the end" data-weave="append">
+%.o: %.c
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+%.o: %.S
+	$(CC) $(CFLAGS) -c -o $@ $<
+  </script>
+  <p>These are <b>pattern rules</b>: “to make any <code>X.o</code>, start from <code>X.c</code>”. <code>-c</code> tells clang to compile and stop, without linking. <code>$&lt;</code> is the first prerequisite, the source file. Run <code>make</code> again:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+/opt/homebrew/opt/llvm/bin/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -ffreestanding -nostdlib -O2 -g -Wall -Wextra -c -o boot.o boot.S
+/opt/homebrew/opt/llvm/bin/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -ffreestanding -nostdlib -O2 -g -Wall -Wextra -c -o early.o early.S
+/opt/homebrew/opt/llvm/bin/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -ffreestanding -nostdlib -O2 -g -Wall -Wextra -c -o kmain.o kmain.c
+/opt/homebrew/opt/llvm/bin/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -ffreestanding -nostdlib -O2 -g -Wall -Wextra -c -o report.o report.c
+/opt/homebrew/opt/llvm/bin/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -ffreestanding -nostdlib -O2 -g -Wall -Wextra -fuse-ld=lld -Wl,-T,kernel.ld -o kernel.elf boot.o early.o kmain.o report.o
+  </script>
+  <p>Four compiles and a link: the same work as our long command, in steps. Now run <code>make</code> a second time:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+make: `kernel.elf' is up to date.
+  </script>
+  <p>Nothing to do. <code>make</code> compared the times on the files: <code>kernel.elf</code> is newer than every <code>.o</code>, and each <code>.o</code> is newer than its source. Change something in <code>kmain.c</code>, or just touch it, and build again:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="after touch kmain.c">
+/opt/homebrew/opt/llvm/bin/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -ffreestanding -nostdlib -O2 -g -Wall -Wextra -c -o kmain.o kmain.c
+/opt/homebrew/opt/llvm/bin/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -ffreestanding -nostdlib -O2 -g -Wall -Wextra -fuse-ld=lld -Wl,-T,kernel.ld -o kernel.elf boot.o early.o kmain.o report.o
+  </script>
+  <p>One compile and one link. The other three <code>.o</code> files were still up to date, so <code>make</code> left them alone.</p>
+  <aside class="side">macOS comes with GNU Make 3.81, from 2006. It compares times in whole seconds, so a file changed in the same second as the last build can look up to date. If <code>make</code> ever ignores a change, run <code>make clean</code>, then <code>make</code>.</aside>
+
+  <h2 id="run">make run</h2>
+  <p>A Makefile can hold commands that don't make a file too. First two more names, after <code>CC</code>:</p>
+  <script type="text/x-code" data-lang="make" data-title="os/Makefile" data-note="after CC, add 2 lines" data-weave="in" data-dim="1,5">
+CC      := $(LLVM)/clang
+OBJDUMP := $(LLVM)/llvm-objdump
+QEMU    := qemu-system-riscv32
+
+CFLAGS  := --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 \
+  </script>
+  <p>And QEMU's flags, after <code>LDFLAGS</code>:</p>
+  <script type="text/x-code" data-lang="make" data-title="os/Makefile" data-note="after LDFLAGS, add 2 lines" data-weave="in" data-dim="1,5">
+LDFLAGS := -fuse-ld=lld -Wl,-T,kernel.ld
+
+QEMUFLAGS := -machine virt -bios none -nographic -serial mon:stdio
+
+# Every .S and .c file in this folder is part of the kernel.
+  </script>
+  <p>Now three targets at the end of the file:</p>
+  <script type="text/x-code" data-lang="make" data-title="os/Makefile" data-note="add at the end" data-weave="append">
+run: kernel.elf
+	$(QEMU) $(QEMUFLAGS) -kernel kernel.elf
+
+dump: kernel.elf
+	$(OBJDUMP) -d kernel.elf
+
+clean:
+	rm -f *.o kernel.elf
+
+.PHONY: run dump clean
+  </script>
+  <p><code>make run</code> builds the kernel if it needs to, then boots it. You'll type it more than anything else in this course. <code>make dump</code> disassembles the kernel, and <code>make clean</code> deletes everything the build made.</p>
+  <p>No file called <code>run</code> will ever exist, so <code>make</code> would run its recipe every time anyway. <code>.PHONY</code> says so outright. Without it, a file that happened to be called <code>clean</code> would make <code>make clean</code> do nothing.</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="make run">
+qemu-system-riscv32 -machine virt -bios none -nographic -serial mon:stdio -kernel kernel.elf
+CinderOS is running C.
+starts: 00000001
+  </script>
+  <p>From now on, the build is <code>make</code>, and adding a file to the kernel is just creating it in <code>os/</code>.</p>
+
+  <section class="task" data-id="ch2-make-task" data-check="ch2-make">
+    <h3>Check it</h3>
+    <p>The check runs <code>make</code> and boots the kernel, as in lesson 2.3. Then it changes the time on <code>kmain.c</code> and checks that the next <code>make</code> compiles only that file, and that the one after it does nothing:</p>
+    <div class="cmd"><span>python3 check.py ch2-make</span></div>
+    <details class="solution"><summary>The Makefile, for comparison</summary>
+<!--FILES ch2-make: Makefile-->
+      <script type="text/x-code" data-lang="make" data-title="os/Makefile" data-src="ch2-make/Makefile">
+# Makefile for CinderOS. `make` builds kernel.elf, `make run` boots it.
+
+# Homebrew's LLVM isn't on your PATH, so we give its folder.
+LLVM    ?= /opt/homebrew/opt/llvm/bin
+CC      := $(LLVM)/clang
+OBJDUMP := $(LLVM)/llvm-objdump
+QEMU    := qemu-system-riscv32
+
+CFLAGS  := --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 \
+           -ffreestanding -nostdlib -O2 -g -Wall -Wextra
+LDFLAGS := -fuse-ld=lld -Wl,-T,kernel.ld
+
+QEMUFLAGS := -machine virt -bios none -nographic -serial mon:stdio
+
+# Every .S and .c file in this folder is part of the kernel.
+SRCS    := $(wildcard *.S) $(wildcard *.c)
+OBJS    := $(patsubst %.S,%.o,$(patsubst %.c,%.o,$(SRCS)))
+
+kernel.elf: $(OBJS) kernel.ld
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS)
+
+%.o: %.c
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+%.o: %.S
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+run: kernel.elf
+	$(QEMU) $(QEMUFLAGS) -kernel kernel.elf
+
+dump: kernel.elf
+	$(OBJDUMP) -d kernel.elf
+
+clean:
+	rm -f *.o kernel.elf
+
+.PHONY: run dump clean
+      </script>
+<!--/FILES-->
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Add a comment to <code>kernel.ld</code> and run <code>make</code>. What does it run, and why only that?</p>
+      <details class="answer"><summary>Answer</summary><p>Only the link. <code>kernel.ld</code> is a prerequisite of <code>kernel.elf</code>, so a newer <code>kernel.ld</code> makes <code>kernel.elf</code> out of date. No <code>.o</code> file depends on it, so nothing is compiled again.</p></details></li>
+    <li><p>A variable given on the command line overrides the Makefile's. Boot with four harts, without editing the Makefile.</p>
+      <details class="answer"><summary>Answer</summary><p><code>make run QEMUFLAGS="-machine virt -bios none -nographic -serial mon:stdio -smp 4"</code>. You still see one line from <code>kmain</code>: the other three harts go to <code>park</code>.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

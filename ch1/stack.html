@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The stack · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/rvsim.css">
+</head>
+<body data-root=".." data-lesson="ch1-stack">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 1 · Lesson 2</p>
+  <h1>The stack</h1>
+  <p class="lede">Each function call needs somewhere to keep its return address. We try a fixed place in memory first, see it fail, and then build a stack.</p>
+  <p class="minutes">About 40 minutes.</p>
+
+  <p>Every C function you've written used a stack, so it's easy to think the stack is part of the machine, like the registers. On RISC-V it isn't. It's a way of using memory, plus an agreement that one register, <code>sp</code>, points into it. Nobody has set one up for us. In this lesson we set one up ourselves. Each function then needs just two instructions at its start and two at its end.</p>
+
+  <h2 id="newline">putc calls itself</h2>
+  <p>Here's what we need. Our message ends with <code>\n</code>, the line feed. To a serial terminal, that means only “move down one line”. Going back to the left edge is a separate character, <code>\r</code>, the carriage return. Your Mac's terminal adds the <code>\r</code> for us, so we haven't noticed. On a real serial terminal, each line would start where the last one ended, like a staircase.</p>
+  <aside class="side">Teleprinters needed both characters, because moving the paper and moving the print head were done by separate parts of the machine.</aside>
+  <p>So when <code>putc</code> gets a <code>\n</code>, it should send a <code>\r</code> first. Sending a character is exactly what <code>putc</code> does. So <code>putc</code> can call itself, once, with <code>\r</code>. That inner call doesn't recurse again, because <code>\r</code> isn't <code>\n</code>.</p>
+  <p>But now <code>putc</code> makes a call. It isn't a leaf any more, so it has to save its <code>ra</code>.</p>
+
+  <h2 id="slot">Saving ra at a fixed address</h2>
+  <p>At the end of the last lesson we ran out of registers for saving <code>ra</code>. So we'll use memory. The simplest plan: each function gets one word of memory, at a fixed address, for its return address. It saves <code>ra</code> there at the start and loads it back at the end. No function needs to know about any other. Here's the word for <code>putc</code>:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="before putc" data-weave="in" data-dim="1,2,9">
+    mv   ra, t3
+    ret
+
+    .bss
+putc_ra:
+    .space 4                # putc's return address, while it's busy
+    .text
+
+putc:                       # a0: the character
+  </script>
+  <p><code>.bss</code> is the section for variables that start at zero. <code>.text</code> switches back to the code section. Now the start of <code>putc</code>. It saves <code>ra</code>, then sends a <code>\r</code> before any <code>\n</code>:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="at the start of putc" data-weave="in" data-dim="1,10">
+putc:                       # a0: the character
+    la   t0, putc_ra
+    sw   ra, 0(t0)
+    li   t0, '\n'
+    bne  a0, t0, putc_send
+    li   a0, '\r'           # a new line needs a return first
+    call putc
+    li   a0, '\n'
+putc_send:
+    li   t0, 0x10000000
+  </script>
+  <p>At the end, it loads <code>ra</code> back:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="at the end of putc" data-weave="in" data-dim="1,4">
+    sb   a0, 0(t0)
+    la   t0, putc_ra
+    lw   ra, 0(t0)
+    ret
+  </script>
+  <p>Build, with the same command as before, and run:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="then blank lines, for ever">
+    CinderOS is awake.
+  </script>
+  <p>You probably didn't see that line. The kernel is printing blank lines as fast as it can, and they've scrolled it off the screen. Quit.</p>
+  <p>Every letter printed correctly, so saving <code>ra</code> to memory works. It went wrong at the <code>\n</code>. That's the one character where <code>putc</code> calls <code>putc</code>. Follow the word <code>putc_ra</code>.</p>
+  <p>The outer <code>putc</code> saves its return address, back into <code>puts</code>, in <code>putc_ra</code>. The inner <code>putc</code> is the same code, so it uses the same word. It saves its own return address there, back into the outer <code>putc</code>, over the first one. The inner <code>putc</code> sends <code>\r</code>, loads <code>putc_ra</code>, and correctly returns to the outer one.</p>
+  <p>Now the outer <code>putc</code> sends <code>\n</code> and loads <code>putc_ra</code>. The address in it still points into the outer <code>putc</code>, at the <code>li a0, '\n'</code> after the call. So <code>ret</code> jumps there, and <code>putc</code> sends another <code>\n</code>. Then it loads the same address again, for ever.</p>
+  <p>It's the same bug as last lesson. We gave each <em>function</em> its own word. But what needs its own word is each <em>call</em>. Two calls to <code>putc</code> were running at once. They had two return addresses and one place to keep them.</p>
+  <aside class="side">Real machines did this. The PDP-8's call instruction stored the return address in the first word of the function itself. Early FORTRAN gave every variable a fixed address, and FORTRAN didn't allow a function to call itself until 1990.</aside>
+
+  <h2 id="lifo">Last in, first out</h2>
+  <p>So each call needs its own memory when it starts, and can give it back when it ends. A general allocator like <code>malloc</code> could do that, but <code>malloc</code> is a lot of code. (You'll write an allocator for pages in Chapter 7.) Calls follow a simpler pattern. <code>_start</code> calls <code>puts</code>, which calls <code>putc</code>, which calls <code>putc</code>. The last one to start always finishes first, then the one before it, and so on. A function can't return while a function it called is still running.</p>
+  <p>So the memory handed out last is always the first to come back. That makes allocation very simple. Keep all the calls' memory in one region, side by side, in the order they asked for it. Everything on one side of a boundary is in use. Everything on the other side is free. To take memory, move the boundary. To give it back, move the boundary back. The allocator's whole state is one address.</p>
+  <p>This is <b>the stack</b>. The piece that belongs to one call is its <b>stack frame</b>. The address of the boundary is kept in the register <code>sp</code>, the <b>stack pointer</b>.</p>
+  <figure class="sketch">
+    <svg viewBox="0 0 640 300" role="img" aria-label="Three stack frames drawn one below another. The highest belongs to puts and holds the way back to start. Below it is the outer putc, with the way back to puts. Below that is the inner putc, with the way back to putc. sp points at the bottom of the lowest. The free space is below.">
+      <g class="ink">
+        <path d="M196 34 C270 31 344 37 418 33 C421 130 415 168 419 206 C345 209 270 203 198 207 C193 168 199 130 196 34Z"/>
+        <path d="M197 91 C270 88 345 94 418 90 M197 149 C270 146 345 152 418 148"/>
+        <path class="faint" d="M197 210 C195 234 199 256 196 280 M419 210 C421 234 417 256 420 280"/>
+        <path d="M500 206 C474 203 450 209 427 206 M438 198 C434 201 430 203 426 206 C430 210 434 213 437 217"/>
+        <path d="M84 62 C80 110 87 160 82 208 M73 197 C76 201 79 205 82 210 C86 206 90 202 93 198"/>
+      </g>
+      <g>
+        <text class="small" x="308" y="69">back to _start</text><text class="small" x="308" y="126">back to puts</text><text class="small" x="308" y="184">back to putc</text>
+        <text class="small left" x="430" y="69">puts</text><text class="small left" x="430" y="126">putc('\n')</text><text class="small left" x="430" y="184">putc('\r')</text>
+        <text class="hot left" x="510" y="213">sp</text><text class="small dim" x="308" y="254">free</text>
+        <text class="small" x="82" y="46">high addresses</text><text class="small" x="82" y="234">low</text>
+      </g>
+    </svg>
+  </figure>
+  <p>The stack in the picture grows downwards, and so does the real one: taking memory <em>subtracts</em> from <code>sp</code>. Here's why. A program has two areas whose size can't be known in advance: the stack and the heap. The heap starts at the bottom, just above the program, and grows up. The stack starts at the top and grows down. They share the one gap between them, so either can use space the other doesn't need. If both grew upwards, you'd have to fix in advance where one ends and the other begins.</p>
+
+  <h2 id="frame">Prologue and epilogue</h2>
+  <p>We don't need <code>putc_ra</code> any more. Delete the four lines we added for it:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="before putc, remove 4 lines" data-weave="in" data-cut="4" data-gap="3" data-dim="1-4">
+    mv   ra, t3
+    ret
+
+putc:                       # a0: the character
+  </script>
+  <p>Now <code>putc</code> starts by taking a frame and saving <code>ra</code> in it:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="at the start of putc, replace 2 lines" data-weave="in" data-cut="2" data-dim="1,4">
+putc:                       # a0: the character
+    addi sp, sp, -16        # take a frame
+    sw   ra, 12(sp)
+    li   t0, '\n'
+  </script>
+  <p>At the end, it undoes both, in reverse order:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="at the end of putc, replace 2 lines" data-weave="in" data-cut="2" data-dim="1,4">
+    sb   a0, 0(t0)
+    lw   ra, 12(sp)
+    addi sp, sp, 16         # give it back
+    ret
+  </script>
+  <p>The first pair is the <b>prologue</b> and the second is the <b>epilogue</b>. Nearly every compiled function starts and ends with them. We need only 4 bytes but take 16, because of a rule explained in the next lesson. Inside the frame we can put things anywhere. By custom <code>ra</code> goes at the top, which is 12 bytes above the new <code>sp</code>.</p>
+  <p>Build it and run it.</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+  </script>
+  <p>Nothing prints. As in Lesson 0.3, run it again with <code>-d int -D traps.txt</code>, quit after a second, and read the first line of the log. (Delete the log afterwards. It gets huge.)</p>
+  <script type="text/x-code" data-lang="term" data-note="the first line">
+    $ head -1 traps.txt
+    riscv_cpu_do_interrupt: hart:0, async:0, cause:00000007, epc:0x80000040, tval:0xfffffffc, desc=fault_store
+  </script>
+  <p>A store failed. <code>tval</code> is the address it tried to write: 0xfffffffc, the last word of the address space. <code>sw ra, 12(sp)</code> writes to <code>sp</code> − 16 + 12. That gives 0xfffffffc only if <code>sp</code> started at 0. And it did: in Lesson 0.3 we saw that the ROM leaves <code>sp</code> at zero. <code>sp</code> is an ordinary register, and nothing has set it yet.</p>
+  <p>So we set it in <code>boot.S</code>, before the first call:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="in _start" data-weave="in" data-dim="1,4">
+    bnez t0, hang           # only hart 0 goes on
+
+    li   sp, 0x80100000     # a stack, growing down from 1 MiB into RAM
+    la   a0, hello
+  </script>
+  <p>Our program is a few dozen bytes long and sits at the start of RAM. 0x80100000 is 1 MiB further on. The stack grows down from there, with far more room than it needs before it reaches our code. It's just a round number for now. In Chapter 2 the linker works out the address for us. Run it:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+    CinderOS is awake.
+  </script>
+  <p>One line, and no endless blank lines. Two calls to <code>putc</code> ran at once, and each kept its return address in its own frame.</p>
+
+  <h2 id="puts">A frame for puts</h2>
+  <p><code>puts</code> still saves its return address in <code>t3</code>, which only works while nothing else uses <code>t3</code>. Give it a frame too:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="at the start of puts, replace 1 line" data-weave="in" data-cut="1" data-dim="1,4">
+puts:                       # a0: the text, ending in a zero byte
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    mv   t2, a0             # our place in the text: a0 has a new job
+  </script>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="at the end of puts, replace 1 line" data-weave="in" data-cut="1" data-dim="1,4">
+puts_done:
+    lw   ra, 12(sp)
+    addi sp, sp, 16
+    ret
+  </script>
+  <p>Build and run again. The output should be the same. Below is the same code in a small RISC-V simulator, with a shorter message, <code>"A\n"</code>, so there are fewer steps. Press <b>Step</b> and watch the stack panel. At the <code>\n</code>, all three frames are on the stack at once.</p>
+  <div class="rvsim" data-id="ch1-putc-frames" data-show="regs,stack,output" data-uart data-mem="0x100000">
+    <script type="text/plain">
+      _start:
+          li   sp, 0x80100000
+          la   a0, hello
+          call puts
+      hang:
+          j    hang
+
+      puts:
+          addi sp, sp, -16
+          sw   ra, 12(sp)
+          mv   t2, a0
+      puts_loop:
+          lbu  a0, 0(t2)
+          beqz a0, puts_done
+          call putc
+          addi t2, t2, 1
+          j    puts_loop
+      puts_done:
+          lw   ra, 12(sp)
+          addi sp, sp, 16
+          ret
+
+      putc:
+          addi sp, sp, -16
+          sw   ra, 12(sp)
+          li   t0, '\n'
+          bne  a0, t0, putc_send
+          li   a0, '\r'
+          call putc
+          li   a0, '\n'
+      putc_send:
+          li   t0, 0x10000000
+      putc_wait:
+          lbu  t1, 5(t0)
+          andi t1, t1, 0x20
+          beqz t1, putc_wait
+          sb   a0, 0(t0)
+          lw   ra, 12(sp)
+          addi sp, sp, 16
+          ret
+
+          .section .rodata
+      hello:
+          .asciz "A\n"
+    </script>
+  </div>
+  <p>When a frame is given back, nothing clears it. The old return address stays in memory below <code>sp</code> until the next call writes over it. Giving memory back only moves <code>sp</code>. This is why a C function that returns a pointer to its own local variable sometimes seems to work: the value is still there until another call overwrites it.</p>
+
+  <section class="task" data-id="ch1-stack-task" data-check="ch1-stack">
+    <h3>Check that sp comes back</h3>
+    <p>This check runs your kernel. Then it calls your <code>puts</code> from its own program and checks that <code>sp</code> ends up exactly where it started:</p>
+    <div class="cmd"><span>python3 check.py ch1-stack</span></div>
+    <details class="solution"><summary>Both files, for comparison</summary>
+      <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-src="ch1-stack/boot.S">
+# boot.S: the first code of ours that the machine runs.
+
+    .text
+    .globl _start
+
+_start:
+    csrr t0, mhartid        # which hart is this?
+    bnez t0, hang           # only hart 0 goes on
+
+    li   sp, 0x80100000     # a stack, growing down from 1 MiB into RAM
+    la   a0, hello
+    call puts
+
+hang:
+    j    hang               # nobody to return to, so stay here
+
+    .section .rodata
+hello:
+    .asciz "CinderOS is awake.\n"
+      </script>
+      <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-src="ch1-stack/early.S">
+# early.S: the early console. It needs nothing but a UART.
+
+    .text
+
+    .globl puts
+puts:                       # a0: the text, ending in a zero byte
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    mv   t2, a0             # our place in the text: a0 has a new job
+puts_loop:
+    lbu  a0, 0(t2)
+    beqz a0, puts_done
+    call putc
+    addi t2, t2, 1
+    j    puts_loop
+puts_done:
+    lw   ra, 12(sp)
+    addi sp, sp, 16
+    ret
+
+putc:                       # a0: the character
+    addi sp, sp, -16        # take a frame
+    sw   ra, 12(sp)
+    li   t0, '\n'
+    bne  a0, t0, putc_send
+    li   a0, '\r'           # a new line needs a return first
+    call putc
+    li   a0, '\n'
+putc_send:
+    li   t0, 0x10000000
+putc_wait:
+    lbu  t1, 5(t0)          # the UART's status
+    andi t1, t1, 0x20       # room for another byte?
+    beqz t1, putc_wait
+    sb   a0, 0(t0)
+    lw   ra, 12(sp)
+    addi sp, sp, 16         # give it back
+    ret
+      </script>
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Delete the <code>addi sp, sp, 16</code> at the end of <code>putc</code>. You'll recognise the result. Work out on paper why it happens. Then check in the stepper, where you can edit the code.</p>
+      <details class="answer"><summary>Answer</summary><p>Blank lines for ever. The inner <code>putc</code> returns without giving back its frame. So when the outer <code>putc</code> runs <code>lw ra, 12(sp)</code>, <code>sp</code> is 16 too low. It loads the inner call's return address, back into <code>putc</code>, and loops. Saving <code>ra</code> isn't enough. <code>sp</code> must end exactly where it started, or every caller reads the wrong frame.</p></details></li>
+    <li><p>In <code>putc</code>, change <code>'\r'</code> to <code>'\n'</code>, so that it calls itself without end. How long does that go on, and what stops it? Use <code>-d int</code>.</p>
+      <details class="answer"><summary>Answer</summary><p>Each call moves <code>sp</code> down 16 bytes. 1 MiB holds 65,536 frames of 16 bytes. After that, the stack reaches the start of RAM, where our code is, and writes return addresses over it. Soon the CPU tries to run one as an instruction. My log said <code>illegal_instruction</code>, at an address in the middle of <code>putc</code>. This is a stack overflow. Nothing guards the end of our stack; we add a guard in Chapter 8.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+<script src="../assets/rvsim.js"></script>
+</body>
+</html>

@@ -1,0 +1,759 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RISC-V instructions · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="shelf-isa">
+<div class="layout">
+<main class="lesson">
+  <p class="eyebrow">The shelf</p>
+  <h1>RISC-V instructions</h1>
+  <p class="lede">Every instruction and pseudo-instruction the course uses, with its format, what it does, and a real example. The encodings and the field values below weren't typed in: <code>tools/gen_isa.py</code> assembled each example with clang 21.1.5 and read the result back with <code>llvm-objdump</code>. Pseudo-instructions show what the assembler really turned them into (<code>llvm-objdump -M no-aliases</code>).</p>
+  <div class="callout shelfnote"><span class="label">How to read an entry</span><p><b>Syntax</b> uses <code>rd</code> for the destination register, <code>rs1</code>/<code>rs2</code> for sources, <code>imm</code> for a constant in the instruction. The example's 32-bit encoding is split into its fields, most significant bit first, each with its bit numbers and the bits themselves. RV32 means 32-bit registers; the extension letters (I, M, A, Zicsr) are explained in <a href="toolbox.html#march">the toolbox</a>.</p></div>
+  <div class="isa-index">
+    <a href="#lui">lui</a><br>
+    <a href="#auipc">auipc</a><br>
+    <a href="#jal">jal</a><br>
+    <a href="#jalr">jalr</a><br>
+    <a href="#beq">beq</a><br>
+    <a href="#bne">bne</a><br>
+    <a href="#blt">blt</a><br>
+    <a href="#bge">bge</a><br>
+    <a href="#bltu">bltu</a><br>
+    <a href="#bgeu">bgeu</a><br>
+    <a href="#lb">lb</a><br>
+    <a href="#lh">lh</a><br>
+    <a href="#lw">lw</a><br>
+    <a href="#lbu">lbu</a><br>
+    <a href="#lhu">lhu</a><br>
+    <a href="#sb">sb</a><br>
+    <a href="#sh">sh</a><br>
+    <a href="#sw">sw</a><br>
+    <a href="#addi">addi</a><br>
+    <a href="#slti">slti</a><br>
+    <a href="#sltiu">sltiu</a><br>
+    <a href="#xori">xori</a><br>
+    <a href="#ori">ori</a><br>
+    <a href="#andi">andi</a><br>
+    <a href="#slli">slli</a><br>
+    <a href="#srli">srli</a><br>
+    <a href="#srai">srai</a><br>
+    <a href="#add">add</a><br>
+    <a href="#sub">sub</a><br>
+    <a href="#sll">sll</a><br>
+    <a href="#slt">slt</a><br>
+    <a href="#sltu">sltu</a><br>
+    <a href="#xor">xor</a><br>
+    <a href="#srl">srl</a><br>
+    <a href="#sra">sra</a><br>
+    <a href="#or">or</a><br>
+    <a href="#and">and</a><br>
+    <a href="#fence">fence</a><br>
+    <a href="#ecall">ecall</a><br>
+    <a href="#ebreak">ebreak</a><br>
+    <a href="#wfi">wfi</a><br>
+    <a href="#mret">mret</a><br>
+    <a href="#mul">mul</a><br>
+    <a href="#mulh">mulh</a><br>
+    <a href="#mulhsu">mulhsu</a><br>
+    <a href="#mulhu">mulhu</a><br>
+    <a href="#div">div</a><br>
+    <a href="#divu">divu</a><br>
+    <a href="#rem">rem</a><br>
+    <a href="#remu">remu</a><br>
+    <a href="#csrrw">csrrw</a><br>
+    <a href="#csrrs">csrrs</a><br>
+    <a href="#csrrc">csrrc</a><br>
+    <a href="#csrrwi">csrrwi</a><br>
+    <a href="#csrrsi">csrrsi</a><br>
+    <a href="#csrrci">csrrci</a><br>
+    <a href="#lr-w">lr.w</a><br>
+    <a href="#sc-w">sc.w</a><br>
+    <a href="#amoadd-w">amoadd.w</a><br>
+    <a href="#li">li</a><br>
+    <a href="#la">la</a><br>
+    <a href="#lla">lla</a><br>
+    <a href="#mv">mv</a><br>
+    <a href="#not">not</a><br>
+    <a href="#neg">neg</a><br>
+    <a href="#nop">nop</a><br>
+    <a href="#j">j</a><br>
+    <a href="#jr">jr</a><br>
+    <a href="#call">call</a><br>
+    <a href="#tail">tail</a><br>
+    <a href="#ret">ret</a><br>
+    <a href="#beqz">beqz</a><br>
+    <a href="#bnez">bnez</a><br>
+    <a href="#blez">blez</a><br>
+    <a href="#bgez">bgez</a><br>
+    <a href="#bltz">bltz</a><br>
+    <a href="#bgtz">bgtz</a><br>
+    <a href="#bgt">bgt</a><br>
+    <a href="#ble">ble</a><br>
+    <a href="#bgtu">bgtu</a><br>
+    <a href="#bleu">bleu</a><br>
+    <a href="#seqz">seqz</a><br>
+    <a href="#snez">snez</a><br>
+    <a href="#csrr">csrr</a><br>
+    <a href="#csrw">csrw</a><br>
+    <a href="#zext-b">zext.b</a><br>
+  </div>
+
+  <h2 id="formats">The six formats</h2>
+  <p>Every RV32 instruction is 32 bits, and every one has the opcode in bits 6–0. Where a field exists, it is always in the same place: <code>rd</code> in 11–7, <code>rs1</code> in 19–15, <code>rs2</code> in 24–20. That regularity is what lets a CPU start reading registers before it has finished working out what the instruction is.</p>
+  <h3 id="fmt-r">R-type</h3>
+  <p>Register–register: two source registers, one destination. <code>funct7</code> and <code>funct3</code> pick the operation within the opcode.</p>
+  <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b></div><div class="f"><small>24–20</small><b>rs2</b></div><div class="f"><small>19–15</small><b>rs1</b></div><div class="f"><small>14–12</small><b>funct3</b></div><div class="f"><small>11–7</small><b>rd</b></div><div class="f"><small>6–0</small><b>opcode</b></div></div>
+  <h3 id="fmt-i">I-type</h3>
+  <p>Immediate: one source register and a signed 12-bit constant. Used for arithmetic with constants, loads, <code>jalr</code>, and system instructions (where the immediate holds a CSR number or a function code).</p>
+  <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b></div><div class="f"><small>19–15</small><b>rs1</b></div><div class="f"><small>14–12</small><b>funct3</b></div><div class="f"><small>11–7</small><b>rd</b></div><div class="f"><small>6–0</small><b>opcode</b></div></div>
+  <h3 id="fmt-s">S-type</h3>
+  <p>Store: two source registers (address base and value) and a 12-bit offset split in two, so register fields stay where they are in every format.</p>
+  <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>imm[11:5]</b></div><div class="f"><small>24–20</small><b>rs2</b></div><div class="f"><small>19–15</small><b>rs1</b></div><div class="f"><small>14–12</small><b>funct3</b></div><div class="f"><small>11–7</small><b>imm[4:0]</b></div><div class="f"><small>6–0</small><b>opcode</b></div></div>
+  <h3 id="fmt-b">B-type</h3>
+  <p>Branch: like S, but the 13-bit offset (always even, so bit 0 isn't stored) is scrambled across the fields so that hardware can reuse wires from other formats.</p>
+  <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>imm[12|10:5]</b></div><div class="f"><small>24–20</small><b>rs2</b></div><div class="f"><small>19–15</small><b>rs1</b></div><div class="f"><small>14–12</small><b>funct3</b></div><div class="f"><small>11–7</small><b>imm[4:1|11]</b></div><div class="f"><small>6–0</small><b>opcode</b></div></div>
+  <h3 id="fmt-u">U-type</h3>
+  <p>Upper immediate: a 20-bit constant for the top of a register, and a destination.</p>
+  <div class="enc" style="grid-template-columns: repeat(3, auto)"><div class="f"><small>31–12</small><b>imm[31:12]</b></div><div class="f"><small>11–7</small><b>rd</b></div><div class="f"><small>6–0</small><b>opcode</b></div></div>
+  <h3 id="fmt-j">J-type</h3>
+  <p>Jump: a 21-bit even offset (±1 MiB), scrambled like B, and a destination.</p>
+  <div class="enc" style="grid-template-columns: repeat(3, auto)"><div class="f"><small>31–12</small><b>imm[20|10:1|11|19:12]</b></div><div class="f"><small>11–7</small><b>rd</b></div><div class="f"><small>6–0</small><b>opcode</b></div></div>
+
+  <h2 id="upper-immediates">Upper immediates</h2>
+  <div class="isa-entry" id="lui">
+    <h3>lui <a class="fmt" href="#fmt-u">U-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">lui rd, imm20</p>
+    <p>Load upper immediate: <code>rd = imm20 &lt;&lt; 12</code>. Sets the top 20 bits of <code>rd</code> and clears the low 12. Paired with <code>addi</code> to build any 32-bit constant (see <code>li</code>).</p>
+    <p>Example: <code>lui t0, 0x10000</code> → <code>0x100002b7</code> <span class="shelf-link">(opcode 0b0110111, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(3, auto)"><div class="f"><small>31–12</small><b>imm[31:12]</b><i>00010000000000000000</i></div><div class="f"><small>11–7</small><b>rd</b><i>00101</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110111</i></div></div>
+  </div>
+  <div class="isa-entry" id="auipc">
+    <h3>auipc <a class="fmt" href="#fmt-u">U-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">auipc rd, imm20</p>
+    <p>Add upper immediate to pc: <code>rd = pc + (imm20 &lt;&lt; 12)</code>. The base of every pc-relative address: <code>la</code>, <code>call</code> and <code>tail</code> start with it. QEMU's reset ROM begins with <code>auipc t0, 0</code> to learn its own address.</p>
+    <p>Example: <code>auipc t0, 0</code> → <code>0x00000297</code> <span class="shelf-link">(opcode 0b0010111, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(3, auto)"><div class="f"><small>31–12</small><b>imm[31:12]</b><i>00000000000000000000</i></div><div class="f"><small>11–7</small><b>rd</b><i>00101</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0010111</i></div></div>
+  </div>
+
+  <h2 id="jumps">Jumps</h2>
+  <div class="isa-entry" id="jal">
+    <h3>jal <a class="fmt" href="#fmt-j">J-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">jal rd, offset</p>
+    <p>Jump and link: <code>rd = pc + 4; pc = pc + offset</code>. The offset is a signed, even number within ±1 MiB. With <code>rd = ra</code> it's a call; with <code>rd = zero</code> it's a plain jump (<code>j</code>).</p>
+    <p>Example: <code>jal ra, 16</code> → <code>0x010000ef</code> <span class="shelf-link">(opcode 0b1101111, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(3, auto)"><div class="f"><small>31–12</small><b>imm[20|10:1|11|19:12]</b><i>00000001000000000000</i></div><div class="f"><small>11–7</small><b>rd</b><i>00001</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1101111</i></div></div>
+  </div>
+  <div class="isa-entry" id="jalr">
+    <h3>jalr <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">jalr rd, offset(rs1)</p>
+    <p>Jump and link register: <code>t = pc + 4; pc = (rs1 + offset) &amp; ~1; rd = t</code>. Jumps to an address held in a register, so it can reach anywhere and is how functions return (<code>ret</code>).</p>
+    <p>Example: <code>jalr ra, 0(t0)</code> → <code>0x000280e7</code> <span class="shelf-link">(opcode 0b1100111, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000000000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00101</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>rd</b><i>00001</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1100111</i></div></div>
+  </div>
+
+  <h2 id="branches">Branches</h2>
+  <div class="isa-entry" id="beq">
+    <h3>beq <a class="fmt" href="#fmt-b">B-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">beq rs1, rs2, offset</p>
+    <p>Branch if <code>rs1 == rs2</code>: if true, <code>pc = pc + offset</code>, otherwise carry on. The offset is a signed, even number within ±4 KiB. Unsigned compares treat addresses above 0x80000000 correctly; signed ones would see them as negative.</p>
+    <p>Example: <code>beq t0, t1, 16</code> → <code>0x00628863</code> <span class="shelf-link">(opcode 0b1100011, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>imm[12|10:5]</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>00110</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00101</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>imm[4:1|11]</b><i>10000</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1100011</i></div></div>
+  </div>
+  <div class="isa-entry" id="bne">
+    <h3>bne <a class="fmt" href="#fmt-b">B-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">bne rs1, rs2, offset</p>
+    <p>Branch if <code>rs1 != rs2</code>: if true, <code>pc = pc + offset</code>, otherwise carry on. The offset is a signed, even number within ±4 KiB. Unsigned compares treat addresses above 0x80000000 correctly; signed ones would see them as negative.</p>
+    <p>Example: <code>bne t0, t1, 16</code> → <code>0x00629863</code> <span class="shelf-link">(opcode 0b1100011, funct3 1)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>imm[12|10:5]</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>00110</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00101</i></div><div class="f"><small>14–12</small><b>funct3</b><i>001</i></div><div class="f"><small>11–7</small><b>imm[4:1|11]</b><i>10000</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1100011</i></div></div>
+  </div>
+  <div class="isa-entry" id="blt">
+    <h3>blt <a class="fmt" href="#fmt-b">B-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">blt rs1, rs2, offset</p>
+    <p>Branch if <code>rs1 &lt; rs2 (signed)</code>: if true, <code>pc = pc + offset</code>, otherwise carry on. The offset is a signed, even number within ±4 KiB. Unsigned compares treat addresses above 0x80000000 correctly; signed ones would see them as negative.</p>
+    <p>Example: <code>blt t0, t1, 16</code> → <code>0x0062c863</code> <span class="shelf-link">(opcode 0b1100011, funct3 4)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>imm[12|10:5]</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>00110</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00101</i></div><div class="f"><small>14–12</small><b>funct3</b><i>100</i></div><div class="f"><small>11–7</small><b>imm[4:1|11]</b><i>10000</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1100011</i></div></div>
+  </div>
+  <div class="isa-entry" id="bge">
+    <h3>bge <a class="fmt" href="#fmt-b">B-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">bge rs1, rs2, offset</p>
+    <p>Branch if <code>rs1 ≥ rs2 (signed)</code>: if true, <code>pc = pc + offset</code>, otherwise carry on. The offset is a signed, even number within ±4 KiB. Unsigned compares treat addresses above 0x80000000 correctly; signed ones would see them as negative.</p>
+    <p>Example: <code>bge t0, t1, 16</code> → <code>0x0062d863</code> <span class="shelf-link">(opcode 0b1100011, funct3 5)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>imm[12|10:5]</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>00110</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00101</i></div><div class="f"><small>14–12</small><b>funct3</b><i>101</i></div><div class="f"><small>11–7</small><b>imm[4:1|11]</b><i>10000</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1100011</i></div></div>
+  </div>
+  <div class="isa-entry" id="bltu">
+    <h3>bltu <a class="fmt" href="#fmt-b">B-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">bltu rs1, rs2, offset</p>
+    <p>Branch if <code>rs1 &lt; rs2 (unsigned)</code>: if true, <code>pc = pc + offset</code>, otherwise carry on. The offset is a signed, even number within ±4 KiB. Unsigned compares treat addresses above 0x80000000 correctly; signed ones would see them as negative.</p>
+    <p>Example: <code>bltu t0, t1, 16</code> → <code>0x0062e863</code> <span class="shelf-link">(opcode 0b1100011, funct3 6)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>imm[12|10:5]</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>00110</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00101</i></div><div class="f"><small>14–12</small><b>funct3</b><i>110</i></div><div class="f"><small>11–7</small><b>imm[4:1|11]</b><i>10000</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1100011</i></div></div>
+  </div>
+  <div class="isa-entry" id="bgeu">
+    <h3>bgeu <a class="fmt" href="#fmt-b">B-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">bgeu rs1, rs2, offset</p>
+    <p>Branch if <code>rs1 ≥ rs2 (unsigned)</code>: if true, <code>pc = pc + offset</code>, otherwise carry on. The offset is a signed, even number within ±4 KiB. Unsigned compares treat addresses above 0x80000000 correctly; signed ones would see them as negative.</p>
+    <p>Example: <code>bgeu t0, t1, 16</code> → <code>0x0062f863</code> <span class="shelf-link">(opcode 0b1100011, funct3 7)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>imm[12|10:5]</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>00110</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00101</i></div><div class="f"><small>14–12</small><b>funct3</b><i>111</i></div><div class="f"><small>11–7</small><b>imm[4:1|11]</b><i>10000</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1100011</i></div></div>
+  </div>
+
+  <h2 id="loads">Loads</h2>
+  <div class="isa-entry" id="lb">
+    <h3>lb <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">lb rd, offset(rs1)</p>
+    <p><code>rd = memory[rs1 + offset]</code>. Load a byte and sign-extend it to 32 bits (0x80 becomes 0xffffff80). The offset is a signed 12-bit number (−2048 to 2047). Little-endian: the byte at the lowest address is the least significant.</p>
+    <p>Example: <code>lb a0, 8(sp)</code> → <code>0x00810503</code> <span class="shelf-link">(opcode 0b0000011, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000001000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00010</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0000011</i></div></div>
+  </div>
+  <div class="isa-entry" id="lh">
+    <h3>lh <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">lh rd, offset(rs1)</p>
+    <p><code>rd = memory[rs1 + offset]</code>. Load a 16-bit halfword and sign-extend it. The offset is a signed 12-bit number (−2048 to 2047). Little-endian: the byte at the lowest address is the least significant.</p>
+    <p>Example: <code>lh a0, 8(sp)</code> → <code>0x00811503</code> <span class="shelf-link">(opcode 0b0000011, funct3 1)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000001000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00010</i></div><div class="f"><small>14–12</small><b>funct3</b><i>001</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0000011</i></div></div>
+  </div>
+  <div class="isa-entry" id="lw">
+    <h3>lw <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">lw rd, offset(rs1)</p>
+    <p><code>rd = memory[rs1 + offset]</code>. Load a 32-bit word. The offset is a signed 12-bit number (−2048 to 2047). Little-endian: the byte at the lowest address is the least significant.</p>
+    <p>Example: <code>lw a0, 8(sp)</code> → <code>0x00812503</code> <span class="shelf-link">(opcode 0b0000011, funct3 2)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000001000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00010</i></div><div class="f"><small>14–12</small><b>funct3</b><i>010</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0000011</i></div></div>
+  </div>
+  <div class="isa-entry" id="lbu">
+    <h3>lbu <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">lbu rd, offset(rs1)</p>
+    <p><code>rd = memory[rs1 + offset]</code>. Load a byte and zero-extend it (0x80 stays 0x00000080). The natural load for <code>unsigned char</code> and for device registers. The offset is a signed 12-bit number (−2048 to 2047). Little-endian: the byte at the lowest address is the least significant.</p>
+    <p>Example: <code>lbu a0, 8(sp)</code> → <code>0x00814503</code> <span class="shelf-link">(opcode 0b0000011, funct3 4)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000001000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00010</i></div><div class="f"><small>14–12</small><b>funct3</b><i>100</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0000011</i></div></div>
+  </div>
+  <div class="isa-entry" id="lhu">
+    <h3>lhu <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">lhu rd, offset(rs1)</p>
+    <p><code>rd = memory[rs1 + offset]</code>. Load a halfword and zero-extend it. The offset is a signed 12-bit number (−2048 to 2047). Little-endian: the byte at the lowest address is the least significant.</p>
+    <p>Example: <code>lhu a0, 8(sp)</code> → <code>0x00815503</code> <span class="shelf-link">(opcode 0b0000011, funct3 5)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000001000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00010</i></div><div class="f"><small>14–12</small><b>funct3</b><i>101</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0000011</i></div></div>
+  </div>
+
+  <h2 id="stores">Stores</h2>
+  <div class="isa-entry" id="sb">
+    <h3>sb <a class="fmt" href="#fmt-s">S-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">sb rs2, offset(rs1)</p>
+    <p><code>memory[rs1 + offset] = </code>the low 8 bits of <code>rs2</code>. Note the order: the value comes first, the address second. The offset is split across two fields of the encoding so that <code>rs1</code> and <code>rs2</code> stay in the same bit positions as in every other format.</p>
+    <p>Example: <code>sb ra, 12(sp)</code> → <code>0x00110623</code> <span class="shelf-link">(opcode 0b0100011, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>imm[11:5]</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>00001</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00010</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>imm[4:0]</b><i>01100</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0100011</i></div></div>
+  </div>
+  <div class="isa-entry" id="sh">
+    <h3>sh <a class="fmt" href="#fmt-s">S-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">sh rs2, offset(rs1)</p>
+    <p><code>memory[rs1 + offset] = </code>the low 16 bits of <code>rs2</code>. Note the order: the value comes first, the address second. The offset is split across two fields of the encoding so that <code>rs1</code> and <code>rs2</code> stay in the same bit positions as in every other format.</p>
+    <p>Example: <code>sh ra, 12(sp)</code> → <code>0x00111623</code> <span class="shelf-link">(opcode 0b0100011, funct3 1)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>imm[11:5]</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>00001</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00010</i></div><div class="f"><small>14–12</small><b>funct3</b><i>001</i></div><div class="f"><small>11–7</small><b>imm[4:0]</b><i>01100</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0100011</i></div></div>
+  </div>
+  <div class="isa-entry" id="sw">
+    <h3>sw <a class="fmt" href="#fmt-s">S-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">sw rs2, offset(rs1)</p>
+    <p><code>memory[rs1 + offset] = </code>all 32 bits of <code>rs2</code>. Note the order: the value comes first, the address second. The offset is split across two fields of the encoding so that <code>rs1</code> and <code>rs2</code> stay in the same bit positions as in every other format.</p>
+    <p>Example: <code>sw ra, 12(sp)</code> → <code>0x00112623</code> <span class="shelf-link">(opcode 0b0100011, funct3 2)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>imm[11:5]</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>00001</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00010</i></div><div class="f"><small>14–12</small><b>funct3</b><i>010</i></div><div class="f"><small>11–7</small><b>imm[4:0]</b><i>01100</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0100011</i></div></div>
+  </div>
+
+  <h2 id="arithmetic-with-an-immediate">Arithmetic with an immediate</h2>
+  <div class="isa-entry" id="addi">
+    <h3>addi <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">addi rd, rs1, imm</p>
+    <p><code>rd = rs1 + imm</code>. The workhorse: also how <code>li</code>, <code>mv</code> and <code>nop</code> are made. No overflow detection: results wrap. The immediate is a signed 12-bit number, sign-extended to 32 bits.</p>
+    <p>Example: <code>addi a0, a0, 1</code> → <code>0x00150513</code> <span class="shelf-link">(opcode 0b0010011, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000000001</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01010</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0010011</i></div></div>
+  </div>
+  <div class="isa-entry" id="slti">
+    <h3>slti <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">slti rd, rs1, imm</p>
+    <p><code>rd = (rs1 &lt; imm) ? 1 : 0</code>, signed. The immediate is a signed 12-bit number, sign-extended to 32 bits.</p>
+    <p>Example: <code>slti a0, a1, 10</code> → <code>0x00a5a513</code> <span class="shelf-link">(opcode 0b0010011, funct3 2)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000001010</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>010</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0010011</i></div></div>
+  </div>
+  <div class="isa-entry" id="sltiu">
+    <h3>sltiu <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">sltiu rd, rs1, imm</p>
+    <p><code>rd = (rs1 &lt; imm) ? 1 : 0</code>, unsigned (the immediate is sign-extended first, then compared as unsigned). <code>sltiu rd, rs, 1</code> is <code>seqz</code>. The immediate is a signed 12-bit number, sign-extended to 32 bits.</p>
+    <p>Example: <code>sltiu a0, a1, 1</code> → <code>0x0015b513</code> <span class="shelf-link">(opcode 0b0010011, funct3 3)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000000001</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>011</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0010011</i></div></div>
+  </div>
+  <div class="isa-entry" id="xori">
+    <h3>xori <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">xori rd, rs1, imm</p>
+    <p><code>rd = rs1 ^ imm</code>, bitwise exclusive or. With imm = −1, flips every bit: <code>not</code>. The immediate is a signed 12-bit number, sign-extended to 32 bits.</p>
+    <p>Example: <code>xori a0, a1, -1</code> → <code>0xfff5c513</code> <span class="shelf-link">(opcode 0b0010011, funct3 4)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>111111111111</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>100</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0010011</i></div></div>
+  </div>
+  <div class="isa-entry" id="ori">
+    <h3>ori <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">ori rd, rs1, imm</p>
+    <p><code>rd = rs1 | imm</code>, bitwise or: sets bits. The immediate is a signed 12-bit number, sign-extended to 32 bits.</p>
+    <p>Example: <code>ori a0, a1, 0x20</code> → <code>0x0205e513</code> <span class="shelf-link">(opcode 0b0010011, funct3 6)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000100000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>110</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0010011</i></div></div>
+  </div>
+  <div class="isa-entry" id="andi">
+    <h3>andi <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">andi rd, rs1, imm</p>
+    <p><code>rd = rs1 &amp; imm</code>, bitwise and: keeps only the bits set in imm. <code>andi a1, a1, 0x20</code> tests the UART's THRE bit. The immediate is a signed 12-bit number, sign-extended to 32 bits.</p>
+    <p>Example: <code>andi a1, a1, 0x20</code> → <code>0x0205f593</code> <span class="shelf-link">(opcode 0b0010011, funct3 7)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000100000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>111</i></div><div class="f"><small>11–7</small><b>rd</b><i>01011</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0010011</i></div></div>
+  </div>
+  <div class="isa-entry" id="slli">
+    <h3>slli <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">slli rd, rs1, shamt</p>
+    <p>Shift left logical: <code>rd = rs1 &lt;&lt; shamt</code>, filling with zeros. Multiplies by 2<sup>shamt</sup>. <code>shamt</code> is 0 to 31; the top bits of the immediate field tell <code>srli</code> and <code>srai</code> apart.</p>
+    <p>Example: <code>slli a0, a0, 2</code> → <code>0x00251513</code> <span class="shelf-link">(opcode 0b0010011, funct3 1)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000000010</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01010</i></div><div class="f"><small>14–12</small><b>funct3</b><i>001</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0010011</i></div></div>
+  </div>
+  <div class="isa-entry" id="srli">
+    <h3>srli <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">srli rd, rs1, shamt</p>
+    <p>Shift right logical: <code>rd = rs1 &gt;&gt; shamt</code>, filling with zeros (unsigned divide by 2<sup>shamt</sup>). <code>shamt</code> is 0 to 31; the top bits of the immediate field tell <code>srli</code> and <code>srai</code> apart.</p>
+    <p>Example: <code>srli a0, a0, 3</code> → <code>0x00355513</code> <span class="shelf-link">(opcode 0b0010011, funct3 5)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000000011</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01010</i></div><div class="f"><small>14–12</small><b>funct3</b><i>101</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0010011</i></div></div>
+  </div>
+  <div class="isa-entry" id="srai">
+    <h3>srai <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">srai rd, rs1, shamt</p>
+    <p>Shift right arithmetic: <code>rd = rs1 &gt;&gt; shamt</code>, filling with copies of the sign bit, so negative numbers stay negative. <code>shamt</code> is 0 to 31; the top bits of the immediate field tell <code>srli</code> and <code>srai</code> apart.</p>
+    <p>Example: <code>srai a0, a0, 3</code> → <code>0x40355513</code> <span class="shelf-link">(opcode 0b0010011, funct3 5)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>010000000011</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01010</i></div><div class="f"><small>14–12</small><b>funct3</b><i>101</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0010011</i></div></div>
+  </div>
+
+  <h2 id="register-register-arithmetic">Register–register arithmetic</h2>
+  <div class="isa-entry" id="add">
+    <h3>add <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">add rd, rs1, rs2</p>
+    <p><code>rd = rs1 + rs2</code>. Wraps on overflow.</p>
+    <p>Example: <code>add a0, a1, a2</code> → <code>0x00c58533</code> <span class="shelf-link">(opcode 0b0110011, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="sub">
+    <h3>sub <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">sub rd, rs1, rs2</p>
+    <p><code>rd = rs1 − rs2</code>. Same opcode and funct3 as <code>add</code>; bit 30 (in funct7) tells them apart.</p>
+    <p>Example: <code>sub a0, a1, a2</code> → <code>0x40c58533</code> <span class="shelf-link">(opcode 0b0110011, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0100000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="sll">
+    <h3>sll <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">sll rd, rs1, rs2</p>
+    <p><code>rd = rs1 &lt;&lt; (rs2 &amp; 31)</code>.</p>
+    <p>Example: <code>sll a0, a1, a2</code> → <code>0x00c59533</code> <span class="shelf-link">(opcode 0b0110011, funct3 1)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>001</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="slt">
+    <h3>slt <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">slt rd, rs1, rs2</p>
+    <p><code>rd = (rs1 &lt; rs2) ? 1 : 0</code>, signed.</p>
+    <p>Example: <code>slt a0, a1, a2</code> → <code>0x00c5a533</code> <span class="shelf-link">(opcode 0b0110011, funct3 2)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>010</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="sltu">
+    <h3>sltu <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">sltu rd, rs1, rs2</p>
+    <p><code>rd = (rs1 &lt; rs2) ? 1 : 0</code>, unsigned. <code>sltu rd, zero, rs</code> is <code>snez</code>.</p>
+    <p>Example: <code>sltu a0, a1, a2</code> → <code>0x00c5b533</code> <span class="shelf-link">(opcode 0b0110011, funct3 3)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>011</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="xor">
+    <h3>xor <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">xor rd, rs1, rs2</p>
+    <p><code>rd = rs1 ^ rs2</code>.</p>
+    <p>Example: <code>xor a0, a1, a2</code> → <code>0x00c5c533</code> <span class="shelf-link">(opcode 0b0110011, funct3 4)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>100</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="srl">
+    <h3>srl <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">srl rd, rs1, rs2</p>
+    <p><code>rd = rs1 &gt;&gt; (rs2 &amp; 31)</code>, logical.</p>
+    <p>Example: <code>srl a0, a1, a2</code> → <code>0x00c5d533</code> <span class="shelf-link">(opcode 0b0110011, funct3 5)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>101</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="sra">
+    <h3>sra <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">sra rd, rs1, rs2</p>
+    <p><code>rd = rs1 &gt;&gt; (rs2 &amp; 31)</code>, arithmetic.</p>
+    <p>Example: <code>sra a0, a1, a2</code> → <code>0x40c5d533</code> <span class="shelf-link">(opcode 0b0110011, funct3 5)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0100000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>101</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="or">
+    <h3>or <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">or rd, rs1, rs2</p>
+    <p><code>rd = rs1 | rs2</code>.</p>
+    <p>Example: <code>or a0, a1, a2</code> → <code>0x00c5e533</code> <span class="shelf-link">(opcode 0b0110011, funct3 6)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>110</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="and">
+    <h3>and <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">and rd, rs1, rs2</p>
+    <p><code>rd = rs1 &amp; rs2</code>.</p>
+    <p>Example: <code>and a0, a1, a2</code> → <code>0x00c5f533</code> <span class="shelf-link">(opcode 0b0110011, funct3 7)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>111</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+
+  <h2 id="system">System</h2>
+  <div class="isa-entry" id="fence">
+    <h3>fence <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">fence pred, succ</p>
+    <p>Memory ordering: no memory access of the kinds in <code>pred</code> (r, w, i, o) after the fence may be seen by others before those before it. A compiler barrier stops the compiler reordering; <code>fence</code> stops the CPU. Needed when sharing memory with a device (Chapter 13).</p>
+    <p>Example: <code>fence rw, rw</code> → <code>0x0330000f</code> <span class="shelf-link">(opcode 0b0001111, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000110011</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00000</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>rd</b><i>00000</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0001111</i></div></div>
+  </div>
+  <div class="isa-entry" id="ecall">
+    <h3>ecall <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">ecall</p>
+    <p>Environment call: raises an exception so that more-privileged code (the kernel, or in the stepper the simulator) handles a request. The calling convention for system calls puts the request number in <code>a7</code> and arguments in <code>a0</code> to <code>a5</code>.</p>
+    <p>Example: <code>ecall</code> → <code>0x00000073</code> <span class="shelf-link">(opcode 0b1110011, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000000000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00000</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>rd</b><i>00000</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="ebreak">
+    <h3>ebreak <a class="fmt" href="#fmt-i">I-type</a><span class="ext">RV32I</span></h3>
+    <p class="syn">ebreak</p>
+    <p>Raises a breakpoint exception: how debuggers stop a program.</p>
+    <p>Example: <code>ebreak</code> → <code>0x00100073</code> <span class="shelf-link">(opcode 0b1110011, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000000000001</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00000</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>rd</b><i>00000</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="wfi">
+    <h3>wfi <a class="fmt" href="#fmt-i">I-type</a><span class="ext">privileged</span></h3>
+    <p class="syn">wfi</p>
+    <p>Wait for interrupt: the hart may sleep until an interrupt is pending. It may also return early for no reason, so it always sits in a loop. Privileged (machine or supervisor mode).</p>
+    <p>Example: <code>wfi</code> → <code>0x10500073</code> <span class="shelf-link">(opcode 0b1110011, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>000100000101</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00000</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>rd</b><i>00000</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="mret">
+    <h3>mret <a class="fmt" href="#fmt-i">I-type</a><span class="ext">privileged</span></h3>
+    <p class="syn">mret</p>
+    <p>Return from a machine-mode trap: <code>pc = mepc</code>, and the privilege mode and interrupt-enable bit are restored from <code>mstatus</code>. Chapter 4.</p>
+    <p>Example: <code>mret</code> → <code>0x30200073</code> <span class="shelf-link">(opcode 0b1110011, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>001100000010</i></div><div class="f"><small>19–15</small><b>rs1</b><i>00000</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>rd</b><i>00000</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1110011</i></div></div>
+  </div>
+
+  <h2 id="multiply-and-divide-m-extension">Multiply and divide (M extension)</h2>
+  <div class="isa-entry" id="mul">
+    <h3>mul <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32M</span></h3>
+    <p class="syn">mul rd, rs1, rs2</p>
+    <p><code>rd = (rs1 × rs2)</code>, low 32 bits. Same for signed and unsigned. Without the M extension (<code>-march=rv32i</code>) clang calls helper functions such as <code>__udivsi3</code> instead.</p>
+    <p>Example: <code>mul a0, a1, a2</code> → <code>0x02c58533</code> <span class="shelf-link">(opcode 0b0110011, funct3 0)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000001</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>000</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="mulh">
+    <h3>mulh <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32M</span></h3>
+    <p class="syn">mulh rd, rs1, rs2</p>
+    <p>High 32 bits of the 64-bit product, both operands signed. Without the M extension (<code>-march=rv32i</code>) clang calls helper functions such as <code>__udivsi3</code> instead.</p>
+    <p>Example: <code>mulh a0, a1, a2</code> → <code>0x02c59533</code> <span class="shelf-link">(opcode 0b0110011, funct3 1)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000001</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>001</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="mulhsu">
+    <h3>mulhsu <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32M</span></h3>
+    <p class="syn">mulhsu rd, rs1, rs2</p>
+    <p>High 32 bits of the 64-bit product, rs1 signed, rs2 unsigned. Without the M extension (<code>-march=rv32i</code>) clang calls helper functions such as <code>__udivsi3</code> instead.</p>
+    <p>Example: <code>mulhsu a0, a1, a2</code> → <code>0x02c5a533</code> <span class="shelf-link">(opcode 0b0110011, funct3 2)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000001</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>010</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="mulhu">
+    <h3>mulhu <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32M</span></h3>
+    <p class="syn">mulhu rd, rs1, rs2</p>
+    <p>High 32 bits of the 64-bit product, both unsigned. Compilers use it to divide by constants: <code>x / 10</code> becomes a <code>mulhu</code> by 0xCCCCCCCD and a shift. Without the M extension (<code>-march=rv32i</code>) clang calls helper functions such as <code>__udivsi3</code> instead.</p>
+    <p>Example: <code>mulhu a0, a1, a2</code> → <code>0x02c5b533</code> <span class="shelf-link">(opcode 0b0110011, funct3 3)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000001</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>011</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="div">
+    <h3>div <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32M</span></h3>
+    <p class="syn">div rd, rs1, rs2</p>
+    <p><code>rd = rs1 / rs2</code>, signed, rounding towards zero. Dividing by zero gives −1 instead of trapping; INT_MIN / −1 gives INT_MIN. Without the M extension (<code>-march=rv32i</code>) clang calls helper functions such as <code>__udivsi3</code> instead.</p>
+    <p>Example: <code>div a0, a1, a2</code> → <code>0x02c5c533</code> <span class="shelf-link">(opcode 0b0110011, funct3 4)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000001</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>100</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="divu">
+    <h3>divu <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32M</span></h3>
+    <p class="syn">divu rd, rs1, rs2</p>
+    <p><code>rd = rs1 / rs2</code>, unsigned. Dividing by zero gives 0xffffffff. Without the M extension (<code>-march=rv32i</code>) clang calls helper functions such as <code>__udivsi3</code> instead.</p>
+    <p>Example: <code>divu a0, a1, a2</code> → <code>0x02c5d533</code> <span class="shelf-link">(opcode 0b0110011, funct3 5)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000001</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>101</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="rem">
+    <h3>rem <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32M</span></h3>
+    <p class="syn">rem rd, rs1, rs2</p>
+    <p><code>rd = rs1 % rs2</code>, signed: the result has the sign of rs1. By zero: rs1. Without the M extension (<code>-march=rv32i</code>) clang calls helper functions such as <code>__udivsi3</code> instead.</p>
+    <p>Example: <code>rem a0, a1, a2</code> → <code>0x02c5e533</code> <span class="shelf-link">(opcode 0b0110011, funct3 6)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000001</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>110</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="remu">
+    <h3>remu <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32M</span></h3>
+    <p class="syn">remu rd, rs1, rs2</p>
+    <p><code>rd = rs1 % rs2</code>, unsigned. By zero: rs1. Without the M extension (<code>-march=rv32i</code>) clang calls helper functions such as <code>__udivsi3</code> instead.</p>
+    <p>Example: <code>remu a0, a1, a2</code> → <code>0x02c5f533</code> <span class="shelf-link">(opcode 0b0110011, funct3 7)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000001</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>111</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0110011</i></div></div>
+  </div>
+
+  <h2 id="control-and-status-registers-zicsr">Control and status registers (Zicsr)</h2>
+  <div class="isa-entry" id="csrrw">
+    <h3>csrrw <a class="fmt" href="#fmt-i">I-type</a><span class="ext">Zicsr</span></h3>
+    <p class="syn">csrrw rd, csr, rs1</p>
+    <p>Atomically swap: <code>t = csr; csr = rs1; rd = t</code>. With <code>rd = zero</code> it's <code>csrw</code>. The CSR's 12-bit number sits in the immediate field.</p>
+    <p>Example: <code>csrrw a0, mstatus, a1</code> → <code>0x30059573</code> <span class="shelf-link">(opcode 0b1110011, funct3 1)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>001100000000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>001</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="csrrs">
+    <h3>csrrs <a class="fmt" href="#fmt-i">I-type</a><span class="ext">Zicsr</span></h3>
+    <p class="syn">csrrs rd, csr, rs1</p>
+    <p>Read and set bits: <code>t = csr; csr = t | rs1; rd = t</code>. With <code>rs1 = zero</code> nothing is set, so it's a plain read: <code>csrr</code>. The CSR's 12-bit number sits in the immediate field.</p>
+    <p>Example: <code>csrrs a0, mstatus, a1</code> → <code>0x3005a573</code> <span class="shelf-link">(opcode 0b1110011, funct3 2)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>001100000000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>010</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="csrrc">
+    <h3>csrrc <a class="fmt" href="#fmt-i">I-type</a><span class="ext">Zicsr</span></h3>
+    <p class="syn">csrrc rd, csr, rs1</p>
+    <p>Read and clear bits: <code>t = csr; csr = t &amp; ~rs1; rd = t</code>. The CSR's 12-bit number sits in the immediate field.</p>
+    <p>Example: <code>csrrc a0, mstatus, a1</code> → <code>0x3005b573</code> <span class="shelf-link">(opcode 0b1110011, funct3 3)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>001100000000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>011</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="csrrwi">
+    <h3>csrrwi <a class="fmt" href="#fmt-i">I-type</a><span class="ext">Zicsr</span></h3>
+    <p class="syn">csrrwi rd, csr, uimm5</p>
+    <p>Like <code>csrrw</code>, but writes a 5-bit unsigned immediate (0 to 31) held in the rs1 field.</p>
+    <p>Example: <code>csrrwi a0, mstatus, 8</code> → <code>0x30045573</code> <span class="shelf-link">(opcode 0b1110011, funct3 5)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>001100000000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01000</i></div><div class="f"><small>14–12</small><b>funct3</b><i>101</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="csrrsi">
+    <h3>csrrsi <a class="fmt" href="#fmt-i">I-type</a><span class="ext">Zicsr</span></h3>
+    <p class="syn">csrrsi rd, csr, uimm5</p>
+    <p>Like <code>csrrs</code>, with a 5-bit immediate mask. <code>csrrsi zero, mstatus, 8</code> sets bit 3 (MIE: interrupts on).</p>
+    <p>Example: <code>csrrsi a0, mstatus, 8</code> → <code>0x30046573</code> <span class="shelf-link">(opcode 0b1110011, funct3 6)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>001100000000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01000</i></div><div class="f"><small>14–12</small><b>funct3</b><i>110</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1110011</i></div></div>
+  </div>
+  <div class="isa-entry" id="csrrci">
+    <h3>csrrci <a class="fmt" href="#fmt-i">I-type</a><span class="ext">Zicsr</span></h3>
+    <p class="syn">csrrci rd, csr, uimm5</p>
+    <p>Like <code>csrrc</code>, with a 5-bit immediate mask.</p>
+    <p>Example: <code>csrrci a0, mstatus, 8</code> → <code>0x30047573</code> <span class="shelf-link">(opcode 0b1110011, funct3 7)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(5, auto)"><div class="f"><small>31–20</small><b>imm[11:0]</b><i>001100000000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01000</i></div><div class="f"><small>14–12</small><b>funct3</b><i>111</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>1110011</i></div></div>
+  </div>
+
+  <h2 id="atomics-a-extension">Atomics (A extension)</h2>
+  <div class="isa-entry" id="lr-w">
+    <h3>lr.w <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32A</span></h3>
+    <p class="syn">lr.w rd, (rs1)</p>
+    <p>Load reserved: loads a word and places a reservation on its address. Half of an atomic read-modify-write; see <code>sc.w</code>.</p>
+    <p>Example: <code>lr.w a0, (a1)</code> → <code>0x1005a52f</code> <span class="shelf-link">(opcode 0b0101111, funct3 2)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0001000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>00000</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>010</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0101111</i></div></div>
+  </div>
+  <div class="isa-entry" id="sc-w">
+    <h3>sc.w <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32A</span></h3>
+    <p class="syn">sc.w rd, rs2, (rs1)</p>
+    <p>Store conditional: stores <code>rs2</code> only if the reservation from <code>lr.w</code> still holds (no other hart wrote there), and sets <code>rd</code> to 0 on success, non-zero on failure. Loop until it succeeds.</p>
+    <p>Example: <code>sc.w a0, a2, (a1)</code> → <code>0x18c5a52f</code> <span class="shelf-link">(opcode 0b0101111, funct3 2)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0001100</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>010</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0101111</i></div></div>
+  </div>
+  <div class="isa-entry" id="amoadd-w">
+    <h3>amoadd.w <a class="fmt" href="#fmt-r">R-type</a><span class="ext">RV32A</span></h3>
+    <p class="syn">amoadd.w rd, rs2, (rs1)</p>
+    <p>Atomic add: <code>rd = memory[rs1]; memory[rs1] += rs2</code>, as one indivisible step that no other hart can interrupt. The address must be 4-byte aligned, or it traps (we tested: misaligned <code>amoadd.w</code> on QEMU raised a misaligned-access exception, while a misaligned <code>lw</code> did not).</p>
+    <p>Example: <code>amoadd.w a0, a2, (a1)</code> → <code>0x00c5a52f</code> <span class="shelf-link">(opcode 0b0101111, funct3 2)</span></p>
+    <div class="enc" style="grid-template-columns: repeat(6, auto)"><div class="f"><small>31–25</small><b>funct7</b><i>0000000</i></div><div class="f"><small>24–20</small><b>rs2</b><i>01100</i></div><div class="f"><small>19–15</small><b>rs1</b><i>01011</i></div><div class="f"><small>14–12</small><b>funct3</b><i>010</i></div><div class="f"><small>11–7</small><b>rd</b><i>01010</i></div><div class="f"><small>6–0</small><b>opcode</b><i>0101111</i></div></div>
+  </div>
+
+  <h2 id="pseudo-instructions">Pseudo-instructions</h2>
+  <div class="isa-entry" id="li">
+    <h3>li <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">li rd, imm32</p>
+    <p>Load immediate: put any 32-bit constant in <code>rd</code>. The assembler picks the shortest sequence: one <code>addi</code> for −2048 to 2047, one <code>lui</code> when the low 12 bits are zero, otherwise <code>lui</code> + <code>addi</code> (adding 0x800 before taking the upper part, because <code>addi</code>'s immediate is signed). LLVM sometimes uses <code>addi</code> + <code>slli</code> instead, as for 2048.</p>
+    <p>Example: <code>li a0, 5</code> → <code>addi a0, zero, 0x5</code> <span class="shelf-link">(1 instruction: 0x00500513)</span></p>
+    <p>Example: <code>li a0, 2048</code> → <code>addi a0, zero, 0x1; slli a0, a0, 0xb</code> <span class="shelf-link">(2 instructions: 0x00100513 0x00b51513)</span></p>
+    <p>Example: <code>li a0, 0x12345678</code> → <code>lui a0, 0x12345; addi a0, a0, 0x678</code> <span class="shelf-link">(2 instructions: 0x12345537 0x67850513)</span></p>
+    <p>Example: <code>li a0, 0x80000800</code> → <code>lui a0, 0x80001; addi a0, a0, -0x800</code> <span class="shelf-link">(2 instructions: 0x80001537 0x80050513)</span></p>
+  </div>
+  <div class="isa-entry" id="la">
+    <h3>la <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">la rd, symbol</p>
+    <p>Load address: <code>rd</code> = the address of <code>symbol</code>, computed relative to <code>pc</code> with <code>auipc</code> + <code>addi</code>. When the symbol is in another file or section, both immediates are 0 in the object file, and relocations (<code>%pcrel_hi</code>, <code>%pcrel_lo</code>) tell the linker to fill them in. In this example the label is a few instructions further on in the same section, so the assembler filled them in itself.</p>
+    <p>Example: <code>la a0, here</code> → <code>auipc a0, 0x0; addi a0, a0, 0x90</code> <span class="shelf-link">(2 instructions: 0x00000517 0x09050513)</span></p>
+  </div>
+  <div class="isa-entry" id="lla">
+    <h3>lla <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">lla rd, symbol</p>
+    <p>Load local address: the same <code>auipc</code> + <code>addi</code> as <code>la</code> in the code we build. (With position-independent code, <code>la</code> can instead load the address from a table; we never build that way.)</p>
+    <p>Example: <code>lla a0, here</code> → <code>auipc a0, 0x0; addi a0, a0, 0x88</code> <span class="shelf-link">(2 instructions: 0x00000517 0x08850513)</span></p>
+  </div>
+  <div class="isa-entry" id="mv">
+    <h3>mv <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">mv rd, rs</p>
+    <p>Copy a register: <code>addi rd, rs, 0</code>.</p>
+    <p>Example: <code>mv a0, a1</code> → <code>addi a0, a1, 0x0</code> <span class="shelf-link">(1 instruction: 0x00058513)</span></p>
+  </div>
+  <div class="isa-entry" id="not">
+    <h3>not <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">not rd, rs</p>
+    <p>Flip every bit: <code>xori rd, rs, -1</code>.</p>
+    <p>Example: <code>not a0, a1</code> → <code>xori a0, a1, -0x1</code> <span class="shelf-link">(1 instruction: 0xfff5c513)</span></p>
+  </div>
+  <div class="isa-entry" id="neg">
+    <h3>neg <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">neg rd, rs</p>
+    <p>Two's-complement negate: <code>sub rd, zero, rs</code>.</p>
+    <p>Example: <code>neg a0, a1</code> → <code>sub a0, zero, a1</code> <span class="shelf-link">(1 instruction: 0x40b00533)</span></p>
+  </div>
+  <div class="isa-entry" id="nop">
+    <h3>nop <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">nop</p>
+    <p>Do nothing: <code>addi zero, zero, 0</code> (writes to <code>zero</code> are discarded).</p>
+    <p>Example: <code>nop</code> → <code>addi zero, zero, 0x0</code> <span class="shelf-link">(1 instruction: 0x00000013)</span></p>
+  </div>
+  <div class="isa-entry" id="j">
+    <h3>j <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">j offset</p>
+    <p>Jump: <code>jal zero, offset</code> (the return address is thrown away).</p>
+    <p>Example: <code>j 16</code> → <code>jal zero, pc+16</code> <span class="shelf-link">(1 instruction: 0x0100006f)</span></p>
+  </div>
+  <div class="isa-entry" id="jr">
+    <h3>jr <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">jr rs</p>
+    <p>Jump to the address in a register: <code>jalr zero, 0(rs)</code>.</p>
+    <p>Example: <code>jr t0</code> → <code>jalr zero, 0x0(t0)</code> <span class="shelf-link">(1 instruction: 0x00028067)</span></p>
+  </div>
+  <div class="isa-entry" id="call">
+    <h3>call <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">call symbol</p>
+    <p>Call a function anywhere in the 32-bit address space: <code>auipc ra, %pcrel_hi(symbol)</code> + <code>jalr ra, %pcrel_lo(…)(ra)</code>. The linker shortens it to one <code>jal</code> when the target is within ±1 MiB (relaxation).</p>
+    <p>Example: <code>call here</code> → <code>auipc ra, 0x0; jalr ra, 0x68(ra)</code> <span class="shelf-link">(2 instructions: 0x00000097 0x068080e7)</span></p>
+  </div>
+  <div class="isa-entry" id="tail">
+    <h3>tail <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">tail symbol</p>
+    <p>A call that doesn't come back here: <code>auipc t1</code> + <code>jalr zero, …(t1)</code>, so <code>ra</code> is untouched and the callee returns straight to our caller. Compilers use it when a function's last act is calling another.</p>
+    <p>Example: <code>tail here</code> → <code>auipc t1, 0x0; jalr zero, 0x60(t1)</code> <span class="shelf-link">(2 instructions: 0x00000317 0x06030067)</span></p>
+  </div>
+  <div class="isa-entry" id="ret">
+    <h3>ret <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">ret</p>
+    <p>Return from a function: <code>jalr zero, 0(ra)</code>.</p>
+    <p>Example: <code>ret</code> → <code>jalr zero, 0x0(ra)</code> <span class="shelf-link">(1 instruction: 0x00008067)</span></p>
+  </div>
+  <div class="isa-entry" id="beqz">
+    <h3>beqz <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">beqz rs, offset</p>
+    <p>Compare with zero and branch: <code>beq rs, zero, offset</code>.</p>
+    <p>Example: <code>beqz t0, 16</code> → <code>beq t0, zero, pc+16</code> <span class="shelf-link">(1 instruction: 0x00028863)</span></p>
+  </div>
+  <div class="isa-entry" id="bnez">
+    <h3>bnez <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">bnez rs, offset</p>
+    <p>Compare with zero and branch: <code>bne rs, zero, offset</code>.</p>
+    <p>Example: <code>bnez t0, 16</code> → <code>bne t0, zero, pc+16</code> <span class="shelf-link">(1 instruction: 0x00029863)</span></p>
+  </div>
+  <div class="isa-entry" id="blez">
+    <h3>blez <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">blez rs, offset</p>
+    <p>Compare with zero and branch: <code>bge zero, rs, offset</code>.</p>
+    <p>Example: <code>blez t0, 16</code> → <code>bge zero, t0, pc+16</code> <span class="shelf-link">(1 instruction: 0x00505863)</span></p>
+  </div>
+  <div class="isa-entry" id="bgez">
+    <h3>bgez <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">bgez rs, offset</p>
+    <p>Compare with zero and branch: <code>bge rs, zero, offset</code>.</p>
+    <p>Example: <code>bgez t0, 16</code> → <code>bge t0, zero, pc+16</code> <span class="shelf-link">(1 instruction: 0x0002d863)</span></p>
+  </div>
+  <div class="isa-entry" id="bltz">
+    <h3>bltz <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">bltz rs, offset</p>
+    <p>Compare with zero and branch: <code>blt rs, zero, offset</code>.</p>
+    <p>Example: <code>bltz t0, 16</code> → <code>blt t0, zero, pc+16</code> <span class="shelf-link">(1 instruction: 0x0002c863)</span></p>
+  </div>
+  <div class="isa-entry" id="bgtz">
+    <h3>bgtz <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">bgtz rs, offset</p>
+    <p>Compare with zero and branch: <code>blt zero, rs, offset</code>.</p>
+    <p>Example: <code>bgtz t0, 16</code> → <code>blt zero, t0, pc+16</code> <span class="shelf-link">(1 instruction: 0x00504863)</span></p>
+  </div>
+  <div class="isa-entry" id="bgt">
+    <h3>bgt <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">bgt rs, rt, offset</p>
+    <p>There's no hardware <code>bgt</code>: the assembler swaps the operands, <code>blt rt, rs, offset</code>. (<code>a &gt; b</code> is <code>b &lt; a</code>.)</p>
+    <p>Example: <code>bgt t0, t1, 16</code> → <code>blt t1, t0, pc+16</code> <span class="shelf-link">(1 instruction: 0x00534863)</span></p>
+  </div>
+  <div class="isa-entry" id="ble">
+    <h3>ble <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">ble rs, rt, offset</p>
+    <p>There's no hardware <code>ble</code>: the assembler swaps the operands, <code>bge rt, rs, offset</code>. (<code>a &gt; b</code> is <code>b &lt; a</code>.)</p>
+    <p>Example: <code>ble t0, t1, 16</code> → <code>bge t1, t0, pc+16</code> <span class="shelf-link">(1 instruction: 0x00535863)</span></p>
+  </div>
+  <div class="isa-entry" id="bgtu">
+    <h3>bgtu <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">bgtu rs, rt, offset</p>
+    <p>There's no hardware <code>bgtu</code>: the assembler swaps the operands, <code>bltu rt, rs, offset</code>. (<code>a &gt; b</code> is <code>b &lt; a</code>.)</p>
+    <p>Example: <code>bgtu t0, t1, 16</code> → <code>bltu t1, t0, pc+16</code> <span class="shelf-link">(1 instruction: 0x00536863)</span></p>
+  </div>
+  <div class="isa-entry" id="bleu">
+    <h3>bleu <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">bleu rs, rt, offset</p>
+    <p>There's no hardware <code>bleu</code>: the assembler swaps the operands, <code>bgeu rt, rs, offset</code>. (<code>a &gt; b</code> is <code>b &lt; a</code>.)</p>
+    <p>Example: <code>bleu t0, t1, 16</code> → <code>bgeu t1, t0, pc+16</code> <span class="shelf-link">(1 instruction: 0x00537863)</span></p>
+  </div>
+  <div class="isa-entry" id="seqz">
+    <h3>seqz <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">seqz rd, rs</p>
+    <p><code>rd = (rs == 0)</code>: <code>sltiu rd, rs, 1</code> (only 0 is unsigned-less-than 1).</p>
+    <p>Example: <code>seqz a0, a1</code> → <code>sltiu a0, a1, 0x1</code> <span class="shelf-link">(1 instruction: 0x0015b513)</span></p>
+  </div>
+  <div class="isa-entry" id="snez">
+    <h3>snez <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">snez rd, rs</p>
+    <p><code>rd = (rs != 0)</code>: <code>sltu rd, zero, rs</code> (anything but 0 is unsigned-greater than 0).</p>
+    <p>Example: <code>snez a0, a1</code> → <code>sltu a0, zero, a1</code> <span class="shelf-link">(1 instruction: 0x00b03533)</span></p>
+  </div>
+  <div class="isa-entry" id="csrr">
+    <h3>csrr <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">csrr rd, csr</p>
+    <p>Read a CSR: <code>csrrs rd, csr, zero</code>.</p>
+    <p>Example: <code>csrr t0, mhartid</code> → <code>csrrs t0, mhartid, zero</code> <span class="shelf-link">(1 instruction: 0xf14022f3)</span></p>
+  </div>
+  <div class="isa-entry" id="csrw">
+    <h3>csrw <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">csrw csr, rs</p>
+    <p>Write a CSR: <code>csrrw zero, csr, rs</code>.</p>
+    <p>Example: <code>csrw mtvec, t0</code> → <code>csrrw zero, mtvec, t0</code> <span class="shelf-link">(1 instruction: 0x30529073)</span></p>
+  </div>
+  <div class="isa-entry" id="zext-b">
+    <h3>zext.b <span class="fmt pseudo">pseudo</span><span class="ext">pseudo-instruction</span></h3>
+    <p class="syn">zext.b rd, rs</p>
+    <p>Zero-extend the low byte: <code>andi rd, rs, 0xff</code>. Appears in compiled code that converts to <code>unsigned char</code>.</p>
+    <p>Example: <code>zext.b a0, a1</code> → <code>andi a0, a1, 0xff</code> <span class="shelf-link">(1 instruction: 0x0ff5f513)</span></p>
+  </div>
+
+  <h2 id="csrs">Control and status registers used so far</h2>
+  <p>CSRs are a separate set of up to 4,096 registers, read and written only with the <a href="#csrrw">csr instructions</a>. Names starting with <code>m</code> belong to machine mode. The numbers come from the encodings of <code>csrr a0, name</code>.</p>
+  <div class="isa-entry" id="csr-mhartid">
+    <h3>mhartid <span class="fmt">CSR 0xf14</span></h3>
+    <p>Hart ID: which hart (core) is running, from 0. Read-only. <code>boot.S</code> parks every hart but 0.</p>
+  </div>
+  <div class="isa-entry" id="csr-mstatus">
+    <h3>mstatus <span class="fmt">CSR 0x300</span></h3>
+    <p>Machine status: global interrupt enable (MIE, bit 3), the previous privilege mode (MPP), and more. Chapters 4 to 6.</p>
+  </div>
+  <div class="isa-entry" id="csr-mtvec">
+    <h3>mtvec <span class="fmt">CSR 0x305</span></h3>
+    <p>Machine trap vector: the address the CPU jumps to on any trap. 0 at reset, which is why an early crash ends up fetching from address 0. Chapter 4.</p>
+  </div>
+  <div class="isa-entry" id="csr-mepc">
+    <h3>mepc <span class="fmt">CSR 0x341</span></h3>
+    <p>Machine exception pc: the address of the instruction that trapped. <code>mret</code> returns there.</p>
+  </div>
+  <div class="isa-entry" id="csr-mcause">
+    <h3>mcause <span class="fmt">CSR 0x342</span></h3>
+    <p>Why the trap happened: 2 illegal instruction, 5 load access fault, 7 store access fault, 8 ecall from user mode… The top bit is set for interrupts.</p>
+  </div>
+  <div class="isa-entry" id="csr-mtval">
+    <h3>mtval <span class="fmt">CSR 0x343</span></h3>
+    <p>Extra information about the trap: the bad address for an access fault, or the instruction bits for an illegal instruction.</p>
+  </div>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

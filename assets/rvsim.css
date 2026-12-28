@@ -1,0 +1,302 @@
+/* rvsim.css: styles for the RISC-V simulator widget (assets/rvsim.js).
+   Colours come from the site's custom properties, with fallbacks so the widget
+   also looks right on a page that defines none. Every class starts with rvsim-. */
+
+.rvsim {
+  --rvsim-mono: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
+  --rvsim-line: 20px;
+  --rvsim-code-h: 320px;
+  --rvsim-blue: #7fb2e5;
+  --rvsim-purple: #c49bd8;
+  --rvsim-teal: #5fc4b8;
+  --rvsim-pink: #e58fb2;
+  color: var(--text, #e6e6e3);
+  background: var(--bg, #1b1c1f);
+  border: 1px solid var(--border, #36373d);
+  border-radius: 10px;
+  padding: 10px;
+  margin: 1.2rem 0;
+  font: 13.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  text-align: left;
+}
+.rvsim:not(.rvsim-mounted) { font-family: var(--rvsim-mono); white-space: pre; color: var(--muted, #a0a19c); }
+.rvsim:not(.rvsim-mounted) script { display: none; }
+.rvsim *, .rvsim *::before, .rvsim *::after { box-sizing: border-box; }
+.rvsim [hidden] { display: none !important; }
+.rvsim code, .rvsim kbd { font-family: var(--rvsim-mono); }
+.rvsim .rvsim-muted { color: var(--muted, #a0a19c); }
+.rvsim .rvsim-good { color: var(--good, #6cc58a); }
+.rvsim .rvsim-bad { color: var(--bad, #ef6f6c); }
+
+/* ---- Toolbar ---- */
+.rvsim-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.rvsim-tabs { display: inline-flex; border: 1px solid var(--border, #36373d); border-radius: 7px; overflow: hidden; }
+.rvsim-tab {
+  font: inherit; color: var(--muted, #a0a19c); background: var(--surface, #232428);
+  border: 0; padding: 4px 12px; cursor: pointer;
+}
+.rvsim-tab + .rvsim-tab { border-left: 1px solid var(--border, #36373d); }
+.rvsim-tab.rvsim-on { color: var(--text, #e6e6e3); background: var(--surface-2, #2b2c31); box-shadow: inset 0 -2px 0 var(--accent, #e0894a); }
+.rvsim-btns { display: inline-flex; gap: 6px; }
+.rvsim-btn {
+  font: inherit; color: var(--text, #e6e6e3); background: var(--surface-2, #2b2c31);
+  border: 1px solid var(--border, #36373d); border-radius: 7px; padding: 4px 10px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.rvsim-btn:hover:not(:disabled) { border-color: var(--accent, #e0894a); }
+.rvsim-btn:disabled { opacity: .45; cursor: default; }
+.rvsim-btn:focus-visible, .rvsim-tab:focus-visible, .rvsim-encbtn:focus-visible { outline: 2px solid var(--accent, #e0894a); outline-offset: 1px; }
+.rvsim-btn kbd {
+  font-size: 11px; color: var(--muted, #a0a19c); border: 1px solid var(--border, #36373d);
+  border-radius: 4px; padding: 0 4px; line-height: 15px; background: var(--bg, #1b1c1f);
+}
+.rvsim-step, .rvsim-run { border-color: color-mix(in srgb, var(--accent, #e0894a) 55%, var(--border, #36373d)); }
+.rvsim-small { padding: 1px 7px; font-size: 12px; }
+.rvsim-status { font-family: var(--rvsim-mono); font-size: 12px; color: var(--muted, #a0a19c); flex: 1 1 auto; min-width: 12ch; }
+.rvsim-restore { font-size: 12px; color: var(--muted, #a0a19c); }
+
+.rvsim-goal {
+  display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; color: var(--muted, #a0a19c);
+  padding: 5px 10px; margin-bottom: 8px; border-radius: 7px; background: var(--surface, #232428);
+  border: 1px dashed var(--border, #36373d); font-family: var(--rvsim-mono);
+}
+.rvsim-passed .rvsim-goal { border-style: solid; border-color: color-mix(in srgb, var(--good, #6cc58a) 55%, transparent); color: var(--text, #e6e6e3); }
+.rvsim-goal-mark { font-weight: 700; }
+
+/* ---- Panels: flex-wrap lets them reflow on narrow screens ---- */
+.rvsim-panels { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; }
+.rvsim-panel {
+  background: var(--surface, #232428); border: 1px solid var(--border, #36373d); border-radius: 8px;
+  min-width: 0; display: flex; flex-direction: column;
+}
+.rvsim-p-code  { flex: 1 1 500px; }
+.rvsim-p-stack { flex: 1 1 500px; }
+.rvsim-p-regs  { flex: 1 1 100%; }
+.rvsim-p-out   { flex: 1 1 360px; }
+.rvsim-p-mem   { flex: 1.2 1 470px; }
+.rvsim-ph {
+  display: flex; align-items: baseline; gap: 10px; padding: 5px 10px;
+  border-bottom: 1px solid var(--border, #36373d); font-size: 12px;
+}
+.rvsim-pt { font-weight: 600; letter-spacing: .02em; text-transform: uppercase; font-size: 11.5px; color: var(--text, #e6e6e3); }
+.rvsim-phint { color: var(--muted, #a0a19c); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rvsim-pb { padding: 8px; min-width: 0; flex: 1 1 auto; }
+
+/* ---- Editor: a transparent textarea over a highlighted <pre> ---- */
+.rvsim-editor {
+  display: flex; height: var(--rvsim-code-h); background: var(--code-bg, #1f2023);
+  border: 1px solid var(--border, #36373d); border-radius: 6px; overflow: hidden;
+}
+.rvsim-gutter {
+  flex: 0 0 auto; min-width: 3.2em; padding: 8px 6px 8px 0; text-align: right; overflow: hidden;
+  font: 12.5px/var(--rvsim-line) var(--rvsim-mono); color: color-mix(in srgb, var(--muted, #a0a19c) 70%, transparent);
+  border-right: 1px solid var(--border, #36373d); user-select: none;
+}
+.rvsim-gutter div { height: var(--rvsim-line); padding-left: 6px; }
+.rvsim-gerr { color: var(--bad, #ef6f6c); background: color-mix(in srgb, var(--bad, #ef6f6c) 16%, transparent); font-weight: 700; }
+.rvsim-editwrap { position: relative; flex: 1 1 auto; min-width: 0; }
+.rvsim-hl, .rvsim-ta {
+  position: absolute; inset: 0; margin: 0; padding: 8px 10px; border: 0;
+  font: 12.5px/var(--rvsim-line) var(--rvsim-mono); letter-spacing: 0; tab-size: 4;
+  white-space: pre; overflow: auto; word-wrap: normal;
+}
+.rvsim-hl { color: var(--text, #e6e6e3); overflow: hidden; pointer-events: none; }
+.rvsim-ta {
+  color: transparent; background: transparent; caret-color: var(--text, #e6e6e3);
+  resize: none; outline: none; -webkit-text-fill-color: transparent;
+}
+.rvsim-ta::selection { background: color-mix(in srgb, var(--accent, #e0894a) 35%, transparent); -webkit-text-fill-color: transparent; }
+.rvsim-editor:focus-within { border-color: color-mix(in srgb, var(--accent, #e0894a) 60%, var(--border, #36373d)); }
+
+/* Syntax colours */
+.rvsim-t-mn  { color: var(--rvsim-blue); }
+.rvsim-t-dir { color: var(--rvsim-purple); }
+.rvsim-t-lbl { color: var(--accent, #e0894a); font-weight: 600; }
+.rvsim-t-reg { color: var(--rvsim-teal); }
+.rvsim-t-num { color: var(--warn, #e3b35b); }
+.rvsim-t-str { color: var(--good, #6cc58a); }
+.rvsim-t-sym { color: color-mix(in srgb, var(--accent, #e0894a) 75%, var(--text, #e6e6e3)); }
+.rvsim-t-cmt { color: var(--muted, #a0a19c); font-style: italic; }
+
+.rvsim-errors {
+  margin-top: 8px; padding: 6px 10px; border-radius: 6px; font-size: 12.5px;
+  background: color-mix(in srgb, var(--bad, #ef6f6c) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--bad, #ef6f6c) 45%, transparent);
+}
+.rvsim-errhead { font-weight: 600; color: var(--bad, #ef6f6c); margin-bottom: 2px; }
+.rvsim-err { margin: 2px 0; }
+
+/* ---- Listing ---- */
+.rvsim-listing {
+  position: relative; height: var(--rvsim-code-h); overflow: auto; background: var(--code-bg, #1f2023);
+  border: 1px solid var(--border, #36373d); border-radius: 6px; padding: 6px 0;
+  font: 12.5px/var(--rvsim-line) var(--rvsim-mono);
+}
+.rvsim-lrow {
+  display: grid; grid-template-columns: 3.4em 8.4ch 9.4ch minmax(0, 1fr); column-gap: 8px;
+  min-height: var(--rvsim-line); padding-right: 8px; white-space: pre; border-left: 3px solid transparent;
+}
+.rvsim-lln { text-align: right; color: color-mix(in srgb, var(--muted, #a0a19c) 70%, transparent); user-select: none; padding-right: 2px; }
+.rvsim-bpable { cursor: pointer; }
+.rvsim-bpable:hover { color: var(--bad, #ef6f6c); }
+.rvsim-bp .rvsim-lln { color: var(--bad, #ef6f6c); font-weight: 700; }
+.rvsim-bp .rvsim-lln::before { content: "\25cf "; }
+.rvsim-laddr { color: var(--muted, #a0a19c); }
+.rvsim-lenc { color: color-mix(in srgb, var(--warn, #e3b35b) 80%, var(--muted, #a0a19c)); }
+.rvsim-encbtn {
+  font: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer;
+  text-decoration: underline dotted color-mix(in srgb, var(--muted, #a0a19c) 50%, transparent); text-underline-offset: 3px;
+}
+.rvsim-encbtn:hover { color: var(--accent, #e0894a); }
+.rvsim-lbytes { color: var(--muted, #a0a19c); overflow: hidden; text-overflow: ellipsis; }
+.rvsim-lsrc { overflow: hidden; text-overflow: ellipsis; }
+.rvsim-lexp .rvsim-lsrc { color: var(--muted, #a0a19c); padding-left: 2ch; }
+.rvsim-arrow { color: var(--accent, #e0894a); }
+.rvsim-badge {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 10.5px; color: var(--muted, #a0a19c);
+  border: 1px solid var(--border, #36373d); border-radius: 9px; padding: 0 6px; margin-left: 6px; cursor: help;
+}
+.rvsim-cur { background: color-mix(in srgb, var(--accent, #e0894a) 20%, transparent); border-left-color: var(--accent, #e0894a); }
+.rvsim-cur .rvsim-laddr { color: var(--text, #e6e6e3); }
+.rvsim-cur.rvsim-cur-err { background: color-mix(in srgb, var(--bad, #ef6f6c) 22%, transparent); border-left-color: var(--bad, #ef6f6c); }
+
+/* ---- Decoded instruction ---- */
+.rvsim-decode {
+  margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: var(--surface-2, #2b2c31);
+  border: 1px solid var(--border, #36373d); font-size: 12.5px;
+}
+.rvsim-dhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-family: var(--rvsim-mono); margin-bottom: 8px; }
+.rvsim-bits { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 8px; }
+.rvsim-bf { display: inline-flex; flex-direction: column; align-items: center; border-radius: 4px; padding: 2px 4px; border-top: 3px solid currentColor; background: color-mix(in srgb, currentColor 12%, transparent); }
+.rvsim-bfbits { font: 13px/1.3 var(--rvsim-mono); letter-spacing: .08em; }
+.rvsim-bfname { font-size: 10.5px; opacity: .9; }
+.rvsim-c-op  { color: var(--accent, #e0894a); }
+.rvsim-c-rd  { color: var(--good, #6cc58a); }
+.rvsim-c-rs1 { color: var(--rvsim-blue); }
+.rvsim-c-rs2 { color: var(--rvsim-purple); }
+.rvsim-c-f3  { color: var(--warn, #e3b35b); }
+.rvsim-c-f7  { color: var(--rvsim-pink); }
+.rvsim-c-imm { color: var(--rvsim-teal); }
+.rvsim-dtable { border-collapse: collapse; font-size: 12px; width: 100%; }
+.rvsim-dtable th { text-align: left; color: var(--muted, #a0a19c); font-weight: 500; border-bottom: 1px solid var(--border, #36373d); padding: 2px 8px 2px 0; }
+.rvsim-dtable td { padding: 2px 8px 2px 0; vertical-align: top; }
+.rvsim-dtable td:first-child { font-family: var(--rvsim-mono); white-space: nowrap; }
+.rvsim-mono { font-family: var(--rvsim-mono); }
+.rvsim-dnote { margin: 8px 0 0; color: var(--text, #e6e6e3); }
+
+/* ---- Registers ---- */
+.rvsim-pcline { font: 12.5px/1.6 var(--rvsim-mono); margin-bottom: 6px; display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; }
+.rvsim-pcline .rvsim-rn { color: var(--accent, #e0894a); font-weight: 700; }
+.rvsim-next { color: var(--muted, #a0a19c); }
+.rvsim-regs { display: grid; grid-template-columns: repeat(auto-fill, minmax(244px, 1fr)); gap: 2px 8px; }
+.rvsim-reg {
+  display: grid; grid-template-columns: 4.4ch 3.3ch 10.3ch minmax(0, 1fr); column-gap: 3px; align-items: baseline;
+  font: 12.5px/1.65 var(--rvsim-mono); padding: 0 6px; border-radius: 4px; cursor: help;
+}
+.rvsim-rn { font-weight: 600; }
+.rvsim-rx { color: color-mix(in srgb, var(--muted, #a0a19c) 70%, transparent); font-size: 11px; }
+.rvsim-rd { text-align: right; color: var(--muted, #a0a19c); overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
+.rvsim-reg.rvsim-zero .rvsim-rh { color: color-mix(in srgb, var(--muted, #a0a19c) 60%, transparent); }
+.rvsim-reg.rvsim-changed { background: color-mix(in srgb, var(--accent, #e0894a) 24%, transparent); }
+.rvsim-reg.rvsim-changed .rvsim-rh, .rvsim-reg.rvsim-changed .rvsim-rd { color: var(--text, #e6e6e3); }
+.rvsim-k-arg .rvsim-rn, .rvsim-legend .rvsim-k-arg { color: var(--rvsim-blue); }
+.rvsim-k-saved .rvsim-rn, .rvsim-legend .rvsim-k-saved { color: var(--good, #6cc58a); }
+.rvsim-k-temp .rvsim-rn, .rvsim-legend .rvsim-k-temp { color: color-mix(in srgb, var(--muted, #a0a19c) 85%, var(--text, #e6e6e3)); }
+.rvsim-k-special .rvsim-rn, .rvsim-legend .rvsim-k-special { color: var(--accent, #e0894a); }
+.rvsim-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-size: 11.5px; }
+
+/* ---- Stack ---- */
+.rvsim-stack-head { font: 12px/1.5 var(--rvsim-mono); color: var(--muted, #a0a19c); margin-bottom: 6px; }
+.rvsim-stack {
+  position: relative; flex: 1 1 0; min-height: 260px; overflow: auto;
+  background: var(--code-bg, #1f2023); border: 1px solid var(--border, #36373d); border-radius: 6px; padding: 4px 0;
+}
+.rvsim-p-stack .rvsim-pb { display: flex; flex-direction: column; }
+.rvsim-srow {
+  display: grid; grid-template-columns: 12ch 5ch 8.6ch 8.6ch minmax(0, 1fr); column-gap: 8px;
+  font: 12.5px/20px var(--rvsim-mono); padding-right: 8px; white-space: nowrap; align-items: center;
+}
+.rvsim-sframe {
+  align-self: stretch; padding-left: 7px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px;
+}
+.rvsim-sused { background: color-mix(in srgb, var(--fc) 6%, transparent); }
+.rvsim-sused .rvsim-sframe { border-left: 4px solid var(--fc); background: color-mix(in srgb, var(--fc) 12%, transparent); }
+/* Bracket ends drawn with inset shadows, so they do not change the row height. */
+.rvsim-sused.rvsim-sfirst .rvsim-sframe { box-shadow: inset 0 2px 0 var(--fc); border-top-left-radius: 4px; }
+.rvsim-sused.rvsim-slast .rvsim-sframe { box-shadow: inset 0 -2px 0 var(--fc); border-bottom-left-radius: 4px; }
+.rvsim-sused.rvsim-sfirst.rvsim-slast .rvsim-sframe { box-shadow: inset 0 2px 0 var(--fc), inset 0 -2px 0 var(--fc); }
+.rvsim-sfl { color: var(--fc, var(--text, #e6e6e3)); font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
+.rvsim-sfd { color: var(--muted, #a0a19c); font-size: 10.5px; }
+.rvsim-sptr { color: var(--accent, #e0894a); font-weight: 700; text-align: right; }
+.rvsim-saddr { color: var(--muted, #a0a19c); }
+.rvsim-sval { color: var(--text, #e6e6e3); }
+.rvsim-snote { overflow: hidden; text-overflow: ellipsis; color: color-mix(in srgb, var(--text, #e6e6e3) 80%, var(--muted, #a0a19c)); font-size: 12px; }
+.rvsim-stag {
+  color: var(--good, #6cc58a); border: 1px solid color-mix(in srgb, var(--good, #6cc58a) 45%, transparent);
+  border-radius: 4px; padding: 0 4px; font-size: 11px;
+}
+.rvsim-satsp { background: color-mix(in srgb, var(--accent, #e0894a) 10%, transparent); }
+.rvsim-sfree .rvsim-saddr, .rvsim-sfree .rvsim-sval { color: color-mix(in srgb, var(--muted, #a0a19c) 55%, transparent); }
+.rvsim-sfree .rvsim-sframe { font-size: 11px; }
+.rvsim-stop-row { border-bottom: 1px dashed var(--border, #36373d); margin-bottom: 2px; }
+.rvsim-sempty { font-size: 11.5px; line-height: 18px; }
+.rvsim-sempty .rvsim-sframe { border-left: 4px dotted var(--fc); }
+.rvsim-sempty > span:last-child { white-space: normal; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 11.5px; }
+.rvsim-smore { font-size: 11.5px; }
+
+/* ---- Memory ---- */
+.rvsim-memctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; color: var(--muted, #a0a19c); }
+.rvsim-meminput, .rvsim-memsel {
+  font: 12px var(--rvsim-mono); color: var(--text, #e6e6e3); background: var(--code-bg, #1f2023);
+  border: 1px solid var(--border, #36373d); border-radius: 5px; padding: 2px 6px;
+}
+.rvsim-meminput { width: 13ch; }
+.rvsim-mem { font: 12.5px/1.7 var(--rvsim-mono); background: var(--code-bg, #1f2023); border: 1px solid var(--border, #36373d); border-radius: 6px; padding: 4px 8px; overflow-x: auto; }
+.rvsim-mrow { display: flex; gap: 12px; white-space: nowrap; }
+.rvsim-maddr { color: var(--muted, #a0a19c); }
+.rvsim-mcells { display: inline-flex; gap: 8px; }
+.rvsim-mbyte { gap: 5px; }
+.rvsim-mcell { border-radius: 3px; padding: 0 1px; }
+.rvsim-mcell.rvsim-zero { color: color-mix(in srgb, var(--muted, #a0a19c) 60%, transparent); }
+.rvsim-mascii { color: var(--good, #6cc58a); }
+.rvsim-mlbl { color: var(--accent, #e0894a); font-size: 11.5px; }
+.rvsim-mnote { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 11.5px; margin-top: 2px; }
+
+/* Things that changed in the last step */
+.rvsim-flash { background: color-mix(in srgb, var(--accent, #e0894a) 30%, transparent) !important; }
+@media (prefers-reduced-motion: no-preference) {
+  .rvsim-flash { animation: rvsim-flash 1.2s ease-out; }
+  @keyframes rvsim-flash { from { box-shadow: inset 0 0 0 1px var(--accent, #e0894a); } to { box-shadow: none; } }
+}
+
+/* ---- Output ---- */
+.rvsim-console {
+  margin: 0; min-height: 3.2em; max-height: 12em; overflow: auto; padding: 6px 8px; border-radius: 6px;
+  font: 12.5px/1.5 var(--rvsim-mono); background: var(--code-bg, #1f2023); border: 1px solid var(--border, #36373d);
+  white-space: pre-wrap; word-break: break-all;
+}
+.rvsim-console.rvsim-empty { color: var(--muted, #a0a19c); font-style: italic; }
+.rvsim-msg { margin-top: 6px; padding: 5px 8px; border-radius: 6px; font-size: 12.5px; border-left: 3px solid currentColor; }
+.rvsim-msg.rvsim-good { color: var(--good, #6cc58a); background: color-mix(in srgb, var(--good, #6cc58a) 10%, transparent); }
+.rvsim-msg.rvsim-bad { color: var(--text, #e6e6e3); border-left-color: var(--bad, #ef6f6c); background: color-mix(in srgb, var(--bad, #ef6f6c) 13%, transparent); }
+.rvsim-msg.rvsim-warn { color: var(--text, #e6e6e3); border-left-color: var(--warn, #e3b35b); background: color-mix(in srgb, var(--warn, #e3b35b) 12%, transparent); }
+.rvsim-msg.rvsim-info { color: var(--text, #e6e6e3); border-left-color: var(--muted, #a0a19c); background: var(--surface-2, #2b2c31); }
+.rvsim-checkres:not(:empty) { margin-top: 6px; padding: 5px 8px; border-radius: 6px; font-size: 12.5px; background: var(--surface-2, #2b2c31); }
+.rvsim-checkres.rvsim-good { border: 1px solid color-mix(in srgb, var(--good, #6cc58a) 50%, transparent); }
+.rvsim-checkres.rvsim-bad { border: 1px solid color-mix(in srgb, var(--bad, #ef6f6c) 50%, transparent); color: var(--text, #e6e6e3); }
+.rvsim-checkhead { font-weight: 700; }
+.rvsim-checkres.rvsim-good .rvsim-checkhead { color: var(--good, #6cc58a); }
+.rvsim-checkres.rvsim-bad .rvsim-checkhead { color: var(--bad, #ef6f6c); }
+.rvsim-ecalls { margin-top: 8px; font-size: 12px; color: var(--muted, #a0a19c); }
+.rvsim-ecalls summary { cursor: pointer; }
+.rvsim-ecalls p { margin: 6px 0; }
+.rvsim-ecalls table { border-collapse: collapse; }
+.rvsim-ecalls td { padding: 1px 10px 1px 0; }
+.rvsim-ecalls code { color: var(--text, #e6e6e3); }
+
+@media (max-width: 1000px) {
+  .rvsim-p-code, .rvsim-p-stack, .rvsim-p-out, .rvsim-p-mem { flex-basis: 100%; }
+}
+
+/* Kernel code prints through the UART, so the notes on ecall would only confuse. */
+.rvsim[data-uart] details:has(> summary) { display: none; }

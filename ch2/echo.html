@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Talking back · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch2">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 2 · Lesson 6</p>
+  <h1>Talking back</h1>
+  <p class="lede">The banner promises an echo. We add the input half of the driver, <code>uart_getc</code>, and a loop in <code>kmain</code> that sends back every key you press. That finishes Chapter 2.</p>
+  <p class="minutes">About 30 minutes.</p>
+
+  <h2 id="loop">The echo loop</h2>
+  <p>As before, we start with the code that uses the new function. After the banner, <code>kmain</code> loops for ever. Each time round, it asks the UART for a byte. If one has arrived, it sends it back:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-note="in kmain, add 7 lines" data-weave="in" data-dim="1,9">
+    uart_puts("CinderOS booted. Type and I will echo.\n");
+
+    for (;;) {
+        int c = uart_getc();
+        if (c < 0)
+            continue;               /* nothing typed yet: ask again */
+        uart_putc((char)c);
+    }
+}
+  </script>
+  <p><code>uart_getc</code> doesn't wait. It returns the next byte that arrived, or -1 if there isn't one. That's why it returns an <code>int</code> and not a <code>char</code>: it needs 257 different answers, the 256 possible bytes and “nothing”. C's own <code>getchar</code> does the same with <code>EOF</code>.</p>
+  <p>Declare it in the header:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/uart.h" data-note="add 1 line" data-weave="in" data-dim="1,4">
+void uart_puts(const char *s);   /* send a string, up to its zero byte */
+int  uart_getc(void);            /* the next byte that arrived, or -1 */
+
+#endif
+  </script>
+
+  <h2 id="getc">Reading a byte</h2>
+  <p>Receiving mirrors sending. LSR's bit 0, <b>DR</b> for “data ready”, is 1 when at least one byte has arrived. The byte is read from offset 0. That's the same address as THR, but a read: the 16550 calls it <b>RBR</b>, the receiver buffer register. The chip tells the two apart by whether the CPU reads or writes. Add <code>uart_getc</code> at the end of <code>uart.c</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/uart.c" data-note="add at the end" data-weave="append">
+int uart_getc(void)
+{
+    if ((uart[LSR] & LSR_DR) == 0)
+        return -1;                  /* nothing has arrived */
+    return uart[RBR];
+}
+  </script>
+  <p>It needs the two new names. RBR goes with the other registers:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/uart.c" data-note="add 1 line" data-weave="in" data-dim="1,3">
+/* registers, as offsets from UART_BASE */
+#define RBR 0   /* read: the byte that arrived */
+#define THR 0   /* write: the byte to send */
+  </script>
+  <p>And DR with the other bit:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/uart.c" data-note="add 1 line" data-weave="in" data-dim="1,3">
+/* bits in LSR */
+#define LSR_DR   (1 << 0)   /* data ready: a byte has arrived */
+#define LSR_THRE (1 << 5)   /* THR empty: room for a byte to send */
+  </script>
+  <p>Reading RBR does something: it takes the byte out of the UART. Read it twice and the second read gets the next byte, or nothing. A read from RAM never changes anything. This is another reason <code>uart</code> points to <code>volatile</code> bytes. The compiler must read RBR exactly once per call, where we wrote it.</p>
+  <p><code>uart[RBR]</code> is an <code>unsigned char</code>, from 0 to 255, so it can never be mistaken for -1 when it becomes an <code>int</code>.</p>
+  <aside class="side">The 16550 keeps up to 16 received bytes in a queue, so a burst of typing isn't lost while the kernel is busy. Each read of RBR takes the oldest one.</aside>
+
+  <h2 id="enter">The Return key</h2>
+  <p>Run <code>make run</code> and type <code>hello</code>. The letters come back. Now press Return and type <code>abc</code>. The screen shows:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+    CinderOS booted. Type and I will echo.
+    abclo
+  </script>
+  <p>No new line. The cursor went back to the start of the line, and <code>abc</code> was written over <code>hel</code>. Sent through the UART, the bytes were exactly:</p>
+  <script type="text/x-code" data-lang="out" data-tag="what came out, with \r and \n shown">
+CinderOS booted. Type and I will echo.\r\nhello\rabc
+  </script>
+  <p>Return sends <code>\r</code>, the carriage return, not <code>\n</code>. Normally your Mac's terminal driver turns it into <code>\n</code> before a program sees it. QEMU's <code>-nographic</code> switches that off, so every byte reaches our UART as it was typed. <code>\r</code> on its own only moves the cursor to the start of the line. We are the terminal driver now, so we translate it:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-note="in the loop, replace 1 line" data-weave="in" data-cut="1" data-dim="1,2,7,8">
+        if (c < 0)
+            continue;               /* nothing typed yet: ask again */
+        if (c == '\r')
+            uart_putc('\n');        /* Return sends '\r': start a new line */
+        else
+            uart_putc((char)c);
+    }
+}
+  </script>
+  <p><code>uart_putc('\n')</code> sends <code>\r\n</code>, so the cursor goes back to the start and down a line. Try again:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+    CinderOS booted. Type and I will echo.
+    hello
+    abc
+  </script>
+  <p>The kernel listens and answers. It does it by polling: the loop asks the UART thousands of times between two key presses. That keeps one core of your Mac busy again, at 100%. Chapter 12 has the UART interrupt the CPU when a byte arrives, and the loop can sleep with <code>wfi</code> in between.</p>
+
+  <h2 id="done">Chapter 2, done</h2>
+  <p>Here's what the kernel is now. <code>boot.S</code> picks one hart, sets up the stack from <code>kernel.ld</code>, zeroes <code>.bss</code> and calls <code>kmain</code>. <code>kernel.ld</code> puts every section at an address we chose. <code>make</code> builds it, and rebuilds only what changed. <code>uart.c</code> sends and receives bytes, and <code>volatile</code> keeps the compiler from optimising the device away. <code>early.S</code> and <code>report.c</code> are still there, unused, for when something breaks before the console works.</p>
+  <p>The kernel still can't print a number. Chapter 3 writes <code>kprintf</code>, and finds out what C needs when there's no C library underneath.</p>
+
+  <section class="task" data-id="ch2-task" data-check="ch2">
+    <h3>Check the whole chapter</h3>
+    <p>The check builds with <code>make</code> and boots with two harts. It types <code>hi there</code>, Return, <code>second line</code>, Return into the UART, and compares every byte that comes back:</p>
+    <div class="cmd"><span>python3 check.py ch2</span></div>
+    <details class="solution"><summary>The changed files, for comparison</summary>
+<!--FILES ch2: kmain.c uart.h uart.c-->
+      <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-src="ch2/kmain.c">
+/* kmain.c: the kernel's C code starts here. */
+#include "uart.h"
+
+void kmain(void)
+{
+    uart_puts("CinderOS booted. Type and I will echo.\n");
+
+    for (;;) {
+        int c = uart_getc();
+        if (c < 0)
+            continue;               /* nothing typed yet: ask again */
+        if (c == '\r')
+            uart_putc('\n');        /* Return sends '\r': start a new line */
+        else
+            uart_putc((char)c);
+    }
+}
+      </script>
+      <script type="text/x-code" data-lang="c" data-title="os/uart.h" data-src="ch2/uart.h">
+#ifndef UART_H
+#define UART_H
+
+void uart_putc(char c);          /* send a byte ('\n' goes out as "\r\n") */
+void uart_puts(const char *s);   /* send a string, up to its zero byte */
+int  uart_getc(void);            /* the next byte that arrived, or -1 */
+
+#endif
+      </script>
+      <script type="text/x-code" data-lang="c" data-title="os/uart.c" data-src="ch2/uart.c">
+/* uart.c: a driver for the 16550 UART at 0x10000000 on QEMU's virt board. */
+#include "uart.h"
+
+#define UART_BASE 0x10000000UL
+
+/* registers, as offsets from UART_BASE */
+#define RBR 0   /* read: the byte that arrived */
+#define THR 0   /* write: the byte to send */
+#define LSR 5   /* line status */
+
+/* bits in LSR */
+#define LSR_DR   (1 << 0)   /* data ready: a byte has arrived */
+#define LSR_THRE (1 << 5)   /* THR empty: room for a byte to send */
+
+static volatile unsigned char *const uart = (volatile unsigned char *)UART_BASE;
+
+void uart_putc(char c)
+{
+    if (c == '\n')
+        uart_putc('\r');            /* a new line needs a return first */
+    while ((uart[LSR] & LSR_THRE) == 0)
+        ;                           /* wait for room */
+    uart[THR] = (unsigned char)c;
+}
+
+void uart_puts(const char *s)
+{
+    while (*s)
+        uart_putc(*s++);
+}
+
+int uart_getc(void)
+{
+    if ((uart[LSR] & LSR_DR) == 0)
+        return -1;                  /* nothing has arrived */
+    return uart[RBR];
+}
+      </script>
+<!--/FILES-->
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Press Backspace while the kernel is running. What byte arrives, and what does the screen do? Make it erase the last character.</p>
+      <details class="answer"><summary>Answer</summary><p>By default, the Backspace key on a Mac sends the byte 0x7f, called DEL. The kernel echoes it, and the terminal shows nothing for it, so the screen doesn't change. To erase, send three bytes: <code>\b</code> moves the cursor left, a space covers the letter, and another <code>\b</code> moves back again. In the loop: <code>if (c == 0x7f) uart_puts("\b \b");</code> before the other cases. Real terminal drivers do the same.</p></details></li>
+    <li><p><code>uart_getc</code> reads LSR, then RBR. Why must it test DR first, instead of reading RBR every time and checking for 0?</p>
+      <details class="answer"><summary>Answer</summary><p>0 is a byte you can send: Ctrl+@ on most keyboards. And with nothing waiting, RBR holds no new byte, so reading it tells you nothing. DR is the only thing that says whether a byte has arrived.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

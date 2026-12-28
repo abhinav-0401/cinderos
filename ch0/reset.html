@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Six instructions before yours · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch0-reset">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 0 · Lesson 3</p>
+  <h1>Six instructions before yours</h1>
+  <p class="lede">Some code runs before our kernel. We record it, read every instruction, and find that it starts every CPU core, not just one.</p>
+  <p class="minutes">About 35 minutes. At the end, the kernel gets two new lines.</p>
+
+  <p>A CPU runs the instruction at the address in its program counter. When the power comes on, no instruction has run yet, so nothing has set the program counter. The hardware has to supply the first value itself.</p>
+  <p>The 6502 read two bytes from 0xFFFC and jumped to that address. RISC-V is simpler: the chip starts at one fixed address, and there must be code there. RAM can't provide it, because RAM holds nothing useful at power-on. So the board puts a small ROM at that address. It was on the first line of last lesson's map, at 0x1000.</p>
+
+  <h2 id="trace">Recording every instruction</h2>
+  <p>QEMU can log every instruction it runs. In <code>os/</code>, start the kernel with two more options: <code>-d in_asm</code> turns on the log, and <code>-D trace.txt</code> writes it to a file:</p>
+  <div class="cmd"><span>qemu-system-riscv32 -machine virt -bios none -nographic -serial mon:stdio -kernel kernel.elf -d in_asm -D trace.txt</span></div>
+  <p>When the X appears, quit, and open <code>trace.txt</code>:</p>
+  <script type="text/x-code" data-lang="dis" data-title="trace.txt" data-note="the beginning">
+    ----------------
+    IN:
+    0x00001000:  00000297          auipc                   t0,0                    # 0x1000
+    0x00001004:  02828613          addi                    a2,t0,40
+    0x00001008:  f1402573          csrrs                   a0,mhartid,zero
+
+    ----------------
+    IN:
+    0x0000100c:  0202a583          lw                      a1,32(t0)
+    0x00001010:  0182a283          lw                      t0,24(t0)
+    0x00001014:  00028067          jr                      t0
+
+    ----------------
+    IN:
+    0x80000000:  100002b7          lui                     t0,65536
+    0x80000004:  05800313          addi                    t1,zero,88
+    0x80000008:  00628023          sb                      t1,0(t0)
+    0x8000000c:  0000006f          j                       0                       # 0x8000000c
+  </script>
+  <aside class="side">QEMU makes the groups. It translates a block of code at a time and logs each block when it translates it. Further down it lists our last two instructions again, for <a href="../shelf/toolbox.html#in-asm">its own reasons</a>.</aside>
+  <p>The last group is our kernel. Everything above it ran first, from the ROM. That's six instructions, and they're the only code on this machine that we didn't write. On a laptop, the code that runs before the operating system is megabytes.</p>
+
+  <h2 id="rom">What the ROM does</h2>
+  <p>First it gets its own address. <code class="i">auipc</code> <code>t0, 0</code> copies the program counter into <code>t0</code>, so <code>t0</code> is 0x1000. The other instructions reach the ROM's data as offsets from <code>t0</code>. That data comes right after the code. Start the kernel again, without logging, and print both with the monitor:</p>
+  <script type="text/x-code" data-lang="out" data-tag="QEMU monitor" data-hl="3,4">
+    (qemu) xp /12wx 0x1000
+    0000000000001000: 0x00000297 0x02828613 0xf1402573 0x0202a583
+    0000000000001010: 0x0182a283 0x00028067 0x80000000 0x00000000
+    0000000000001020: 0x87e00000 0x00000000 0x4942534f 0x00000002
+  </script>
+  <p>After the six instructions come two addresses we know: <b>0x80000000</b>, the start of our kernel, and <b>0x87e00000</b>, the device tree. Now the rest of the code is easy to read. <code>lw a1, 32(t0)</code> loads the word at 0x1020, the device tree's address, into <code>a1</code>. That's how a kernel finds the device tree: its address is in <code>a1</code> when the kernel starts. Then <code>lw t0, 24(t0)</code> loads the word at 0x1018, 0x80000000, into <code>t0</code>, and <code class="i">jr</code> <code>t0</code> jumps there. The next instruction is ours.</p>
+  <aside class="side"><code>a2</code> gets the address of some data for OpenSBI, the firmware that usually runs at this point. We passed <code>-bios none</code>, so nothing reads it.</aside>
+  <p>Notice what the ROM <em>doesn't</em> do. It never reads our ELF file, and it doesn't look for <code>_start</code>. It jumps to the first byte of RAM and assumes it's an instruction. So however the kernel grows, the first thing in RAM must be the first instruction we want to run.</p>
+
+  <h2 id="csr">Control and status registers</h2>
+  <p>I skipped one instruction: <code class="i">csrrs</code> <code>a0, mhartid, zero</code>. It puts a value in <code>a0</code>, but that value doesn't come from memory or from any of the 32 registers.</p>
+  <p>RISC-V has a second set of registers, the <b>control and status registers</b>, or CSRs. They don't hold program data. They hold information and settings about the CPU itself: which core it is, whether interrupts are on, where to jump when something goes wrong. The 6502's status register is a small example of the same idea, and it needed special instructions too: you can't load the interrupt flag like <code>A</code>. You use <code>SEI</code> and <code>CLI</code>.</p>
+  <p>RISC-V has room for 4,096 CSRs, and only special instructions can access them. There are two reasons. The first is safety. Changing a CSR can reconfigure the whole machine, so the CPU checks the current privilege level on every access and refuses ordinary programs. The second is atomic updates. <code>csrrs</code> means “CSR read and set”. In one instruction it copies the old value into a register and sets some bits, so no interrupt can happen between the read and the write. Here the bits to set come from <code>zero</code>, so no bits are set and it only reads. That's so common that it has a shorter name, <code class="i">csrr</code>.</p>
+  <p>Are we allowed to use these? Yes, all of them. The CPU starts in <b>machine mode</b>, the most privileged of its three modes, and the ROM didn't change that. The <code>m</code> in <code>mhartid</code> stands for machine. In Chapter 6 we'll switch to a less privileged mode on purpose.</p>
+
+  <h2 id="harts">Running on two harts</h2>
+  <p>So what's in <code>mhartid</code>? A <b>hart</b> is a hardware thread: RISC-V's name for one unit that fetches and runs instructions. On this board, that's a CPU core. <code>mhartid</code> holds the number of the hart that reads it. To see why that matters, give the machine a second hart:</p>
+  <script type="text/x-code" data-lang="term">
+    $ qemu-system-riscv32 -machine virt -bios none -nographic -serial mon:stdio -kernel kernel.elf -smp 2
+    XX
+  </script>
+  <p>Both harts started. Both ran the ROM, both jumped to 0x80000000, and both ran our kernel, from the same copy in the same memory, at the same time. With one letter that's harmless. Once the kernel has variables, two harts running the same code on the same memory will overwrite each other's data. Running a kernel safely on several cores takes work we aren't ready for, so ours will use one hart. The only difference between the harts is that number, so we check it first:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="after _start" data-weave="in" data-dim="1,5">
+_start:
+    csrr t0, mhartid        # which hart is this?
+    bnez t0, hang           # only hart 0 goes on
+
+    li   t0, 0x10000000     # the serial port
+  </script>
+  <p><code class="i">bnez</code> means “branch if not zero”. Every hart except hart 0 jumps straight to the <code>hang</code> loop and stays there. Build, and run with <code>-smp 2</code> again:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+    X
+  </script>
+  <p>Normally we run without <code>-smp</code>, and QEMU gives us one hart. We keep the check anyway, because real boards often have several cores.</p>
+
+  <h2 id="inherit">The registers the ROM leaves us</h2>
+  <p>Our kernel hasn't touched most registers, so they still hold what the ROM left. With the kernel running, type <code>info registers</code> in the monitor and find these lines:</p>
+  <script type="text/x-code" data-lang="out" data-tag="QEMU monitor" data-note="most lines cut">
+     pc       80000014
+     mtvec    00000000
+     x0/zero  00000000 x1/ra    00000000 x2/sp    00000000 x3/gp    00000000
+     x4/tp    00000000 x5/t0    10000000 x6/t1    00000058 x7/t2    00000000
+     x8/s0    00000000 x9/s1    00000000 x10/a0   00000000 x11/a1   87e00000
+  </script>
+  <p>A hart number in <code>a0</code>, the device tree's address in <code>a1</code>, and a jump to 0x80000000. That's all the ROM gives us. Everything else is zero, and two of those zeros matter. <code>sp</code>, the stack pointer, is 0, so we have no stack. That's the problem Chapter 1 solves. And <code>mtvec</code>, the CSR that says where the CPU jumps when something goes wrong, is 0.</p>
+  <p>That zero in <code>mtvec</code> explains the <code>pc</code> of 0 we saw in lesson 0.1. Temporarily delete the line <code>j hang</code>, but keep the label, so the kernel runs off its end like our first version did. Build it, and tell QEMU to log every error the CPU hits. <b>Quit after a second</b>, because this log grows very fast:</p>
+  <div class="cmd"><span>qemu-system-riscv32 -machine virt -bios none -nographic -serial mon:stdio -kernel kernel.elf -d int -D traps.txt</span></div>
+  <script type="text/x-code" data-lang="term">
+    $ head -3 traps.txt
+    riscv_cpu_do_interrupt: hart:0, async:0, cause:00000002, epc:0x80000014, tval:0x00000000, desc=illegal_instruction
+    riscv_cpu_do_interrupt: hart:0, async:0, cause:00000001, epc:0x00000000, tval:0x00000000, desc=fault_fetch
+    riscv_cpu_do_interrupt: hart:0, async:0, cause:00000001, epc:0x00000000, tval:0x00000000, desc=fault_fetch
+  </script>
+  <p>The CPU ran past our last instruction to 0x80000014 and found the zeros we saw there last lesson. RISC-V's designers made sure that all zeros is never a valid instruction, so a CPU that runs into empty memory fails immediately. It raised an error. An error doesn't stop the CPU. Instead it jumps to the address in <code>mtvec</code>, where the kernel is supposed to have put code to handle the error. This is called a <b>trap</b>.</p>
+  <p>We hadn't set <code>mtvec</code>, so it jumped to 0. There's no memory at 0, so fetching an instruction there failed. That's another error, so it jumped to <code>mtvec</code> again: to 0. That repeats for ever.</p>
+  <figure class="sketch">
+    <svg viewBox="0 0 640 216" role="img" aria-label="The kernel runs off its end and meets an illegal instruction, which sends the CPU to address 0. Fetching from address 0 fails, which sends the CPU to address 0 again, for ever.">
+      <g class="ink">
+        <path d="M22 50 C72 47 124 53 176 49 C179 76 174 102 177 130 C126 133 74 128 24 132 C19 105 25 78 22 50Z"/>
+        <path d="M396 74 C430 71 466 77 500 73 C503 92 498 112 501 132 C466 135 431 130 398 134 C394 114 399 94 396 74Z"/>
+        <path d="M184 92 C250 88 322 106 386 101 M374 92 C379 95 383 98 387 101 C383 105 379 109 375 112"/>
+        <path d="M506 88 C556 60 604 84 600 112 C596 142 548 150 508 122 M521 121 C516 121 511 120 506 120 C508 125 510 130 512 135"/>
+      </g>
+      <g>
+        <text x="100" y="86">kernel</text><text class="small dim" x="100" y="112">(and off the end)</text>
+        <text x="449" y="100">0</text><text class="small dim" x="449" y="122">nothing here</text>
+        <text class="small" x="284" y="82">illegal instruction</text>
+        <text class="small hot" x="548" y="46">can't fetch</text>
+        <text class="small" x="448" y="182">(a million times in three seconds)</text>
+      </g>
+    </svg>
+  </figure>
+  <p>Count the lines with <code>wc -l traps.txt</code>. Mine had over a million after about three seconds, yet from outside the machine looked exactly as quiet as when it runs our <code>hang</code> loop. Until we have a trap handler, most kernel bugs look like this from outside. We'll write one in Chapter 4, and it will print what went wrong. First we need a way to print text.</p>
+  <p>Put <code>j hang</code> back, build, and delete the logs with <code>rm trace.txt traps.txt</code>.</p>
+
+  <section class="task" data-id="ch0-reset-task" data-check="ch0-reset">
+    <h3>One X, however many harts</h3>
+    <p>Run this from the course folder. It boots your kernel on four harts:</p>
+    <div class="cmd"><span>python3 check.py ch0-reset</span></div>
+    <details class="solution"><summary>The whole kernel, for comparison</summary>
+      <script type="text/x-code" data-lang="asm" data-title="os/boot.S">
+# boot.S: the first code of ours that the machine runs.
+
+    .text
+    .globl _start
+
+_start:
+    csrr t0, mhartid        # which hart is this?
+    bnez t0, hang           # only hart 0 goes on
+
+    li   t0, 0x10000000     # the serial port
+    li   t1, 'X'
+    sb   t1, 0(t0)          # a byte stored there gets sent
+
+hang:
+    j    hang               # nobody to return to, so stay here
+      </script>
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <p>The ROM already put the hart number in <code>a0</code>, so we could have tested <code>a0</code> and saved an instruction. Why read <code>mhartid</code> anyway?</p>
+      <details class="answer"><summary>Answer</summary><p>Either works here. <code>a0</code> is only right if the code that started us followed the convention. <code>mhartid</code> is always right. Saving four bytes isn't worth depending on other code, so I'd read <code>mhartid</code>. But a kernel that doesn't run in machine mode isn't allowed to read <code>mhartid</code>, and has to trust <code>a0</code>.</p></details></li>
+    <p>Temporarily make the kernel print its hart number instead of an X, with the hart check removed, and run it with <code>-smp 4</code> a few times. Do the digits always come out in the same order?</p>
+      <details class="answer"><summary>Answer</summary><p>Read <code>mhartid</code> into <code>t1</code> and add <code>'0'</code> to turn the number into a digit character. The order isn't fixed. QEMU runs each hart on a separate thread on your Mac, and macOS decides which thread runs first.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

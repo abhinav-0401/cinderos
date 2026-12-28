@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Numbers in binary · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="shelf-numbers">
+<div class="layout">
+<main class="lesson">
+  <p class="eyebrow">The shelf</p>
+  <h1>Numbers in binary</h1>
+  <p class="lede">Hex, two's complement, sign extension, masks and byte order: the arithmetic underneath every lesson. As an emulator author you've met most of it; this page is here for when one detail goes fuzzy.</p>
+
+  <h2 id="hex">Binary and hex</h2>
+  <p>A 32-bit register holds 32 bits, numbered 31 (most significant) down to 0. Writing them all out is unreadable, so we group them in fours: each group of 4 bits is one <b>hex</b> digit, 0–9 then a–f for 10–15. <code>0x10000000</code> is a 1 followed by 28 zero bits: bit 28 set. Two hex digits are one byte, eight are a word.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Hex</th><th>Binary</th><th>Hex</th><th>Binary</th><th>Hex</th><th>Binary</th><th>Hex</th><th>Binary</th></tr>
+    <tr><td>0</td><td>0000</td><td>4</td><td>0100</td><td>8</td><td>1000</td><td>c</td><td>1100</td></tr>
+    <tr><td>1</td><td>0001</td><td>5</td><td>0101</td><td>9</td><td>1001</td><td>d</td><td>1101</td></tr>
+    <tr><td>2</td><td>0010</td><td>6</td><td>0110</td><td>a</td><td>1010</td><td>e</td><td>1110</td></tr>
+    <tr><td>3</td><td>0011</td><td>7</td><td>0111</td><td>b</td><td>1011</td><td>f</td><td>1111</td></tr>
+  </table></div>
+  <p>Useful landmarks: 0x400 = 1,024 (1 KiB), 0x1000 = 4,096 (4 KiB, one page), 0x100000 = 1 MiB, 0x8000000 = 128 MiB (QEMU's default RAM), 0x80000000 = 2<sup>31</sup>.</p>
+
+  <h2 id="twos">Two's complement: negative numbers</h2>
+  <p>The same 32 bits can be read two ways. As <b>unsigned</b>, they're 0 to 4,294,967,295. As <b>signed</b> (two's complement), bit 31 counts as −2<sup>31</sup> instead of +2<sup>31</sup>, giving −2,147,483,648 to +2,147,483,647. The hardware adds and subtracts identically for both; only comparisons, division, right shifts and widening care which one you mean, which is why RISC-V has <code>blt</code> and <code>bltu</code>, <code>srai</code> and <code>srli</code>, <code>lb</code> and <code>lbu</code>.</p>
+  <ul>
+    <li><b>Negating</b>: flip every bit and add 1. −1 is <code>0xffffffff</code>; −2 is <code>0xfffffffe</code>.</li>
+    <li><b>Wrapping</b>: <code>0x7fffffff + 1</code> is <code>0x80000000</code>: as signed, 2,147,483,647 + 1 = −2,147,483,648. The hardware never complains.</li>
+    <li><b>The odd one out</b>: −2,147,483,648 (<code>INT_MIN</code>, <code>0x80000000</code>) has no positive partner. Negating it gives itself. In C that's signed overflow, which is undefined behaviour: <a href="../ch3/numbers.html#intmin">Lesson 3.4</a> shows the obvious <code>%d</code> code printing punctuation for it at <code>-O0</code> and the right digits at <code>-O2</code>.</li>
+    <li><b>Addresses</b> above 0x80000000, like all of RAM on <code>virt</code>, are negative as signed numbers. Always compare addresses unsigned (<code>bltu</code>, <code>bgeu</code>).</li>
+  </ul>
+
+  <h2 id="sign-extension">Sign extension</h2>
+  <p>Widening a signed value to more bits means copying its top bit into all the new bits, so the value stays the same: the 12-bit −1 (<code>0xfff</code>) becomes the 32-bit <code>0xffffffff</code>, and the 12-bit 5 stays 5. Every RISC-V immediate is sign-extended this way, which is why <code>addi</code> takes −2048 to 2047, and why building 0x12345FFF with <code>lui</code> + <code>addi</code> needs the upper part rounded up (<code>lui 0x12346</code>, then <code>addi -1</code>): the <a href="assembly.html#immediates">"+0x800" trick</a>. Zero extension fills with zeros instead (<code>lbu</code>, <code>zext.b</code>).</p>
+
+  <h2 id="masks">Bits, masks and shifts</h2>
+  <p>A <b>mask</b> is a number with only the bits you care about set. In C:</p>
+  <div class="table-wrap"><table>
+    <tr><th>Goal</th><th>C</th><th>Example</th></tr>
+    <tr><td>A mask with bit n set</td><td><code>1u &lt;&lt; n</code></td><td><code>1 &lt;&lt; 5</code> = 0x20, the UART's THRE bit</td></tr>
+    <tr><td>Is bit n set?</td><td><code>(x &amp; (1u &lt;&lt; n)) != 0</code></td><td><code>(lsr &amp; 0x20) != 0</code></td></tr>
+    <tr><td>Set bit n</td><td><code>x |= 1u &lt;&lt; n</code></td><td>turning an interrupt on (Chapter 5)</td></tr>
+    <tr><td>Clear bit n</td><td><code>x &amp;= ~(1u &lt;&lt; n)</code></td><td>turning it off</td></tr>
+    <tr><td>The low k bits</td><td><code>x &amp; ((1u &lt;&lt; k) - 1)</code></td><td><code>addr &amp; 0xfff</code>: offset within a 4 KiB page (Chapter 8)</td></tr>
+    <tr><td>Bits hi..lo as a number</td><td><code>(x &gt;&gt; lo) &amp; ((1u &lt;&lt; (hi - lo + 1)) - 1)</code></td><td>decoding an instruction's <code>rd</code>: <code>(insn &gt;&gt; 7) &amp; 0x1f</code></td></tr>
+    <tr><td>Round up to a multiple of 2<sup>k</sup></td><td><code>(x + (1u &lt;&lt; k) - 1) &amp; ~((1u &lt;&lt; k) - 1)</code></td><td>what <code>ALIGN(16)</code> does in a linker script</td></tr>
+  </table></div>
+  <p>Use unsigned values for bit work: shifting a 1 into bit 31 of a signed <code>int</code> is undefined in C, and right-shifting a negative signed value copies the sign bit.</p>
+
+  <h2 id="endian">Byte order: little-endian</h2>
+  <p>Memory is addressed in bytes, so a 4-byte word occupies four addresses. RISC-V is <b>little-endian</b>: the least significant byte goes at the lowest address. We stored <code>0x11223344</code> in QEMU and read it back a byte at a time:</p>
+  <script type="text/x-code" data-lang="out" data-tag="QEMU">
+    0x11223344 in memory, lowest address first: 44 33 22 11
+  </script>
+  <p>Same as your 6502 and as x86 and ARM in their usual modes. It's why hex dumps of memory look backwards: <code>llvm-objdump -s</code> shows the <code>int</code> 42 as <code>2a000000</code>. Network protocols and some file formats use big-endian, the other order; the device tree is big-endian too, which is why its magic number <code>0xd00dfeed</code> read as <code>0xedfe0dd0</code> with a word load in Chapter 0.</p>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

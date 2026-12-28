@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The linker script · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch2-linker">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 2 · Lesson 3</p>
+  <h1>The linker script</h1>
+  <p class="lede">The kernel's layout in memory is still decided by lld's defaults and by the order of files in the build command. We write a linker script, <code>kernel.ld</code>, and decide it ourselves.</p>
+  <p class="minutes">About 35 minutes.</p>
+
+  <h2 id="order">The order of the files decides the layout</h2>
+  <p>Our build command lists <code>boot.S</code> first, and so far that's what puts <code>_start</code> at 0x80000000. Let's see what happens if it isn't first. Build with <code>kmain.c</code> at the front:</p>
+  <div class="cmd"><span>$LLVM/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -ffreestanding -O2 -nostdlib -fuse-ld=lld -Wl,-Ttext=0x80000000 -o kernel.elf kmain.c boot.S early.S report.c</span></div>
+  <p>Run it. Nothing is printed. Run it again with <code>-d int -D traps.txt</code> added to the QEMU command, and look at the first lines of <code>traps.txt</code>:</p>
+  <script type="text/x-code" data-lang="qemu" data-tag="traps.txt" data-note="the first two lines">
+riscv_cpu_do_interrupt: hart:0, async:0, cause:00000007, epc:0x80000004, tval:0xfffffffc, desc=fault_store
+riscv_cpu_do_interrupt: hart:0, async:0, cause:00000001, epc:0x00000000, tval:0x00000000, desc=fault_fetch
+  </script>
+  <p><code>kmain</code> is now at 0x80000000, so the reset ROM jumps straight into it. Its second instruction, at 0x80000004, is <code>sw ra, 12(sp)</code>. <code>sp</code> is still 0, so the store goes to 0xfffffffc, where there's no memory. There's no trap handler yet, so the CPU then jumps to address 0 and faults there for ever.</p>
+  <p>A kernel shouldn't depend on the order you type file names in. There are two more problems with the defaults:</p>
+  <ul>
+    <li>lld also asks QEMU to load a small block of its own headers at 0x00010000, where the <code>virt</code> board has no memory. <code>llvm-readelf -l kernel.elf</code> shows it as the first <code>LOAD</code> line. It does no harm today, but nothing should be loaded outside RAM.</li>
+    <li>The zeroing loop uses <code>__bss_start</code> and <code>_end</code>, which lld invents. I removed <code>starts</code> to try a kernel with no globals. lld then defined <code>__bss_start</code> as 0 and <code>_end</code> as 0x8000115b, an odd address. The loop started storing zeros at address 0 and faulted. Lesson 2.5 removes <code>starts</code>, so we'd hit this for real.</li>
+  </ul>
+  <p>And the stack is at 0x80100000 only because I picked that number in Chapter 1. Nothing stops the kernel from growing into it.</p>
+
+  <h2 id="script">A linker script</h2>
+  <p>A <b>linker script</b> tells the linker where each section goes, and lets us define symbols at those places. First, give <code>boot.S</code>'s code a section of its own, so the script can name it:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="at the top, replace 1 line" data-weave="in" data-cut="1" data-dim="1,4">
+# boot.S: the first code of ours that the machine runs.
+
+    .section .text.boot     # kernel.ld puts this first, at 0x80000000
+    .globl _start
+  </script>
+  <p>Section names are just labels for groups of bytes. A name of our own means the script can put exactly this code first. Now create <code>os/kernel.ld</code>:</p>
+  <script type="text/x-code" data-lang="ld" data-title="os/kernel.ld" data-note="create new file" data-weave="new">
+/* kernel.ld: where each part of the kernel goes in memory. */
+
+ENTRY(_start)
+
+SECTIONS
+{
+    . = 0x80000000;           /* the start of RAM, where the reset ROM jumps */
+
+    .text : {
+        *(.text.boot)         /* boot.S first, so _start is at 0x80000000 */
+        *(.text .text.*)
+    }
+}
+  </script>
+  <p>Line by line. <code>ENTRY(_start)</code> records <code>_start</code>'s address in the file's header as the place to start. QEMU's reset ROM ignores it and always jumps to 0x80000000 (lesson 0.3), but debuggers and other loaders read it.</p>
+  <p>Inside <code>SECTIONS</code>, the dot is the <b>location counter</b>: the address where the next thing goes. We set it to the start of RAM. <code>.text : { ... }</code> makes a section called <code>.text</code> in the output, built from the input sections listed inside. <code>*(.text.boot)</code> means “from every file, the sections named <code>.text.boot</code>”. That's only <code>boot.S</code>'s code, and it's listed first. Then comes all the other code, including sections named like <code>.text.kmain</code>, which some compiler options produce.</p>
+  <p>The build command swaps <code>-Ttext=0x80000000</code> for <code>-T,kernel.ld</code>, “use this script”. Keep <code>kmain.c</code> first:</p>
+  <div class="cmd"><span>$LLVM/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -ffreestanding -O2 -nostdlib -fuse-ld=lld -Wl,-T,kernel.ld -o kernel.elf kmain.c boot.S early.S report.c</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="paths cut">
+ld.lld: error: undefined symbol: __bss_start
+>>> referenced by .../boot-5f38b4.o:(.text.boot+0xc)
+
+ld.lld: error: undefined symbol: _end
+>>> referenced by .../boot-5f38b4.o:(.text.boot+0x14)
+clang: error: linker command failed with exit code 1 (use -v to see invocation)
+  </script>
+  <p>With a script, lld stops inventing those names. Everything about the layout is now ours to say, including where <code>.bss</code> starts and ends.</p>
+
+  <h2 id="data">The data sections, and .bss's edges</h2>
+  <p>After the code come the constants, the variables with values, and <code>.bss</code>. Add them to the script, before its last brace:</p>
+  <script type="text/x-code" data-lang="ld" data-title="os/kernel.ld" data-note="after .text, add 15 lines" data-weave="in" data-dim="1,2,18">
+        *(.text .text.*)
+    }
+
+    .rodata : ALIGN(4) {
+        *(.rodata .rodata.*)
+    }
+
+    .data : ALIGN(4) {
+        *(.data .data.*)
+    }
+
+    .bss : ALIGN(4) {
+        __bss_start = .;
+        *(.bss .bss.*)
+        . = ALIGN(4);
+        __bss_end = .;
+    }
+}
+  </script>
+  <p><code>ALIGN(4)</code> moves the dot up to the next multiple of 4, so each section starts on a word boundary. Strings arrive in sections with names like <code>.rodata.str1.1</code>, which <code>.rodata.*</code> catches.</p>
+  <p><code>__bss_start = .;</code> defines a symbol whose value is the current address. Because it's inside <code>.bss</code>, it exists even when no file has a <code>.bss</code>. Then <code>__bss_end</code> marks the end, after rounding up to a whole word. That matters to our loop: it stores 4 bytes at a time and stops when it reaches the end, so the end must be a multiple of 4. Now use the new name in <code>boot.S</code>:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="in _start, replace 1 line" data-weave="in" data-cut="1" data-dim="1,3">
+    la   t0, __bss_start    # zero .bss: C expects it
+    la   t1, __bss_end
+zero_bss:
+  </script>
+  <p>Build with the same command, still with <code>kmain.c</code> first, and run:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+CinderOS is running C.
+starts: 00000001
+  </script>
+  <p>The order of the files no longer matters.</p>
+
+  <h2 id="stack">A place for the stack</h2>
+  <p>Last, the stack. We put it straight after <code>.bss</code>, and give it 16 KiB:</p>
+  <script type="text/x-code" data-lang="ld" data-title="os/kernel.ld" data-note="after .bss, add 3 lines" data-weave="in" data-dim="1,2,7">
+        __bss_end = .;
+    }
+
+    . = ALIGN(16);            /* sp must be a multiple of 16 */
+    . = . + 16 * 1024;        /* 16 KiB for the stack */
+    __stack_top = .;
+}
+  </script>
+  <p>Moving the dot forward 16 KiB stores nothing. It just keeps the linker from putting anything else there. The stack grows down, so <code>sp</code> starts at the top, <code>__stack_top</code>. The calling convention wants <code>sp</code> to be a multiple of 16, hence the <code>ALIGN(16)</code> first. Now <code>boot.S</code> takes its stack from the script instead of a number:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="in _start, replace 1 line" data-weave="in" data-cut="1" data-dim="1,5">
+    bnez t0, park           # only hart 0 goes on
+
+    la   sp, __stack_top    # the stack that kernel.ld sets aside
+
+    la   t0, __bss_start    # zero .bss: C expects it
+  </script>
+  <figure class="sketch">
+    <svg viewBox="0 0 640 210" role="img" aria-label="Memory from 0x80000000 upwards, left to right: .text, .rodata, .data, which is empty, .bss with __bss_start and __bss_end at its edges, then 16 KiB of stack, with __stack_top at its right end. An arrow shows the stack growing left, towards .bss.">
+      <g class="ink">
+        <path d="M30 70 C200 67 420 73 612 69 C614 100 610 120 613 140 C420 143 200 137 31 141 C27 120 33 100 30 70Z"/>
+        <path d="M150 69 C148 95 152 120 150 141 M250 69 C248 95 252 120 250 141 M290 69 C288 95 292 120 290 141 M350 69 C348 95 352 120 350 141"/>
+        <path d="M290 150 C290 160 291 168 290 176 M350 150 C350 160 351 168 350 176 M612 150 C612 160 613 168 612 176"/>
+        <path d="M560 105 C520 103 480 107 440 105 M450 97 C446 100 443 102 440 105 C443 108 446 110 450 113"/>
+      </g>
+      <g>
+        <text class="small" x="90" y="110">.text</text><text class="small" x="200" y="110">.rodata</text>
+        <text class="small dim" x="270" y="60">.data</text><text class="small" x="320" y="110">.bss</text>
+        <text class="small" x="480" y="90">stack, 16 KiB</text>
+        <text class="small" x="34" y="56">0x80000000</text>
+        <text class="small hot" x="290" y="194">__bss_start</text><text class="small hot" x="372" y="194">__bss_end</text><text class="small hot" x="580" y="194">__stack_top</text>
+      </g>
+    </svg>
+  </figure>
+  <p>Build and run once more. The output is the same, so let's look at the layout itself. <code>-l</code> shows the program headers: what QEMU is asked to load, and where.</p>
+  <div class="cmd"><span>$LLVM/llvm-readelf -S -l kernel.elf</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="the loaded sections and the LOAD lines">
+  [Nr] Name              Type            Address  Off    Size   ES Flg Lk Inf Al
+  [ 1] .text             PROGBITS        80000000 001000 00017c 00  AX  0   0  4
+  [ 2] .rodata           PROGBITS        8000017c 00117c 000022 01 AMS  0   0  4
+  [ 3] .bss              NOBITS          800001a0 0011a0 000004 00  WA  0   0  4
+
+  Type           Offset   VirtAddr   PhysAddr   FileSiz MemSiz  Flg Align
+  LOAD           0x001000 0x80000000 0x80000000 0x0017c 0x0017c R E 0x1000
+  LOAD           0x00117c 0x8000017c 0x8000017c 0x00022 0x00022 R   0x1000
+  LOAD           0x0011a0 0x800001a0 0x800001a0 0x00000 0x00004 RW  0x1000
+  </script>
+  <p>Everything starts at or above 0x80000000, and the block of headers at 0x00010000 is gone. <code>.data</code> isn't listed: we have no variables with starting values, and lld leaves out empty sections. To see our three symbols:</p>
+  <div class="cmd"><span>$LLVM/llvm-readelf -s kernel.elf | grep __</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+    30: 800041b0     0 NOTYPE  GLOBAL DEFAULT     3 __stack_top
+    31: 800001a0     0 NOTYPE  GLOBAL DEFAULT     3 __bss_start
+    32: 800001a4     0 NOTYPE  GLOBAL DEFAULT     3 __bss_end
+  </script>
+  <aside class="side">Nothing checks that the stack stays inside its 16 KiB. Run past the bottom and it overwrites <code>.bss</code>. Chapter 8's paging can leave an unmapped page below a stack, so an overflow traps instead.</aside>
+  <p>The kernel now decides its own layout. Its build command, though, is getting long, and lesson 2.4 replaces it.</p>
+
+  <section class="task" data-id="ch2-linker-task" data-check="ch2-linker">
+    <h3>Check it</h3>
+    <p>The check builds with <code>kmain.c</code> first and looks at where <code>_start</code>, the segments and the stack ended up. It runs the kernel with old bytes in <code>.bss</code>, as in lesson 2.2. Then it runs it again with a <code>kmain</code> that has no globals, so <code>.bss</code> is empty:</p>
+    <div class="cmd"><span>python3 check.py ch2-linker</span></div>
+    <details class="solution"><summary>Both changed files, for comparison</summary>
+<!--FILES ch2-linker: boot.S kernel.ld-->
+      <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-src="ch2-linker/boot.S">
+# boot.S: the first code of ours that the machine runs.
+
+    .section .text.boot     # kernel.ld puts this first, at 0x80000000
+    .globl _start
+
+_start:
+    csrr t0, mhartid        # which hart is this?
+    bnez t0, park           # only hart 0 goes on
+
+    la   sp, __stack_top    # the stack that kernel.ld sets aside
+
+    la   t0, __bss_start    # zero .bss: C expects it
+    la   t1, __bss_end
+zero_bss:
+    bgeu t0, t1, bss_done
+    sw   zero, 0(t0)
+    addi t0, t0, 4
+    j    zero_bss
+bss_done:
+
+    call kmain              # kmain shouldn't return, but if it does...
+
+park:                       # ...it comes here, like the other harts
+    wfi                     # sleep until an interrupt (none are on yet)
+    j    park
+      </script>
+      <script type="text/x-code" data-lang="ld" data-title="os/kernel.ld" data-src="ch2-linker/kernel.ld">
+/* kernel.ld: where each part of the kernel goes in memory. */
+
+ENTRY(_start)
+
+SECTIONS
+{
+    . = 0x80000000;           /* the start of RAM, where the reset ROM jumps */
+
+    .text : {
+        *(.text.boot)         /* boot.S first, so _start is at 0x80000000 */
+        *(.text .text.*)
+    }
+
+    .rodata : ALIGN(4) {
+        *(.rodata .rodata.*)
+    }
+
+    .data : ALIGN(4) {
+        *(.data .data.*)
+    }
+
+    .bss : ALIGN(4) {
+        __bss_start = .;
+        *(.bss .bss.*)
+        . = ALIGN(4);
+        __bss_end = .;
+    }
+
+    . = ALIGN(16);            /* sp must be a multiple of 16 */
+    . = . + 16 * 1024;        /* 16 KiB for the stack */
+    __stack_top = .;
+}
+      </script>
+<!--/FILES-->
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Work out <code>__stack_top</code> from the <code>.bss</code> line of <code>llvm-readelf -S</code>, before you look at the symbol table.</p>
+      <details class="answer"><summary>Answer</summary><p><code>.bss</code> starts at 0x800001a0 and is 4 bytes, so it ends at 0x800001a4. <code>ALIGN(16)</code> rounds that up to 0x800001b0. Adding 16 KiB, 0x4000, gives 0x800041b0, which is what the symbol table says.</p></details></li>
+    <li><p>Delete the line <code>*(.text.boot)</code> from <code>kernel.ld</code> and build with <code>kmain.c</code> first. The build works. Does the kernel? Why?</p>
+      <details class="answer"><summary>Answer</summary><p>It prints nothing, the same failure as at the start of this lesson. <code>.text.*</code> on the next line also matches <code>.text.boot</code>, so <code>boot.S</code>'s code is still in <code>.text</code>, but in file order, after <code>kmain</code>. <code>llvm-objdump -d</code> shows <code>kmain</code> at 0x80000000. Listing <code>.text.boot</code> on its own line, first, is what puts it in front.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

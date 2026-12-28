@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Numbers to text · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch3-numbers">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 3 · Lesson 4</p>
+  <h1>Numbers to text</h1>
+  <p class="lede"><code>kprintf</code> learns <code>%d</code>, <code>%u</code> and <code>%x</code>. Turning a number into digits is a short loop, but the digits come out backwards, and one value, the most negative <code>int</code>, breaks the obvious code.</p>
+  <p class="minutes">About 35 minutes.</p>
+
+  <h2 id="d">%d, the obvious way</h2>
+  <p>To print 472 we need the characters <code>'4'</code>, <code>'7'</code>, <code>'2'</code>. Division hands us the digits from the right. 472 % 10 is 2, and 472 / 10 is 47. Then 47 % 10 is 7, and 47 / 10 is 4. Then 4 % 10 is 4, and 4 / 10 is 0, so we stop. The last digit comes first.</p>
+  <p>So we fill a buffer from its end, backwards. Each conversion gets a small buffer, declared before the <code>switch</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="in kprintf, add 3 lines" data-weave="in" data-dim="1,6">
+        p++;
+
+        char buf[16];                  /* 32 bits in base 8 or more, with room to spare */
+        char *end = buf + sizeof buf;
+
+        switch (*p) {
+  </script>
+  <p>A 32-bit number has at most 10 decimal digits, so 16 bytes is plenty. <code>end</code> points just past the last byte. Now <code>%d</code>, written the way most of us would write it first: if the number is negative, remember that, make it positive, and print its digits. It goes after <code>case 's'</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="after case 's', add 16 lines" data-weave="in" data-dim="1,2,3,20">
+                uart_putc(*s++);
+            break;
+        }
+        case 'd': {
+            int v = va_arg(ap, int);
+            int negative = v < 0;
+            if (negative)
+                v = -v;
+            char *q = end;
+            do {
+                *--q = '0' + v % 10;   /* the lowest digit comes first */
+                v /= 10;
+            } while (v != 0);
+            if (negative)
+                uart_putc('-');
+            while (q < end)
+                uart_putc(*q++);
+            break;
+        }
+        case '%':
+  </script>
+  <p><code>*--q = ...</code> moves <code>q</code> back one byte, then stores. When the loop ends, the digits run from <code>q</code> to <code>end</code>, in the right order. The loop is a <code>do ... while</code>, so its body runs at least once. With a plain <code>while</code>, the number 0 would print no digits at all.</p>
+  <p>Run the check for this lesson. It builds your kernel twice: first with <code>-O0</code>, no optimisation, then with the Makefile's <code>-O2</code>. Lines 07 and after use <code>%u</code> and <code>%x</code>, which we haven't written yet, so they fail too. Look at line 04:</p>
+  <div class="cmd"><span>python3 check.py ch3-numbers</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="the part that matters">
+  ✓ line  4: 03 [-42]\r\n
+  ✗ line  5:
+      expected: 04 [-2147483648]\r\n
+      got:      04 [-./,),(-*,(]\r\n
+      first difference at byte 6 of the line
+  ✓ line  6: 05 [2147483647]\r\n
+  ✓ line  7: 06 [-1]\r\n
+  ✗ line  8:
+      expected: 07 [0]\r\n
+      got:      07 [%u]\r\n
+      first difference at byte 5 of the line
+  </script>
+
+  <h2 id="intmin">The number with no positive twin</h2>
+  <p>Line 04 is <code>INT_MIN</code>, -2147483648. A 32-bit <code>int</code> runs from -2147483648 to +2147483647. There is one more negative number than positive, because 0 takes one of the non-negative patterns (the <a href="../shelf/numbers.html#twos">numbers shelf</a> has the details). So +2147483648 isn't an <code>int</code>, and <code>v = -v</code> has no correct answer.</p>
+  <p>C calls this signed overflow, and it's <b>undefined behaviour</b>: the standard says nothing about what happens. At <code>-O0</code>, the CPU's negation wraps round to -2147483648 again, still negative. Then <code>v % 10</code> is -8, and <code>'0' + -8</code> is <code>'('</code>, a character before <code>'0'</code> in ASCII. Hence the punctuation.</p>
+  <p>At <code>-O2</code>, this same code prints the right number. Clang may assume that undefined behaviour never happens. So after <code>v = -v</code> it is free to treat <code>v</code> as not negative, and the code it made on that assumption happens to print the right digits. That's luck, not correctness: another compiler version could print something else. Code with undefined behaviour can do different things at different optimisation levels. That's why the check tries both.</p>
+  <p>The fix is to do the negation where wrapping is defined: in <code>unsigned</code> arithmetic. <code>0u - (unsigned int)v</code> for <code>INT_MIN</code> is 0 − 2147483648, wrapped modulo 2<sup>32</sup>, which is exactly 2147483648. An <code>unsigned int</code> can hold that. So the digit loop should work on an unsigned value.</p>
+
+  <h2 id="unsigned">One loop for every base</h2>
+  <p><code>%u</code> needs that same loop on an unsigned value, and <code>%x</code> needs it again in base 16. So it becomes a function, above <code>kprintf</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="before kprintf, add 13 lines" data-weave="in" data-dim="1,16">
+#include "uart.h"
+
+/* Write the digits of value in base backwards, ending just before end.
+   Return a pointer to the first digit. */
+static char *format_unsigned(unsigned int value, unsigned int base, char *end)
+{
+    const char *digits = "0123456789abcdef";
+    char *p = end;
+    do {
+        *--p = digits[value % base];   /* the lowest digit comes first */
+        value /= base;
+    } while (value != 0);              /* do-while, so 0 still gets one digit */
+    return p;
+}
+
+void kprintf(const char *fmt, ...)
+  </script>
+  <p><code>digits[value % base]</code> turns a digit's value into its character, in any base up to 16. <code>digits[10]</code> is <code>'a'</code>, so hex comes for free.</p>
+  <p>Every number we print is a prefix, like the <code>-</code>, followed by digits. A small function prints that pair. Add it after <code>format_unsigned</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="before kprintf, add 13 lines" data-weave="in" data-dim="1,2,17">
+    return p;
+}
+
+/* Print prefix (like "-"), then the len bytes of body. */
+static void emit_field(const char *prefix, const char *body, int len)
+{
+    int prefix_len = 0;
+    while (prefix[prefix_len] != '\0')
+        prefix_len++;
+
+    for (int i = 0; i < prefix_len; i++)
+        uart_putc(prefix[i]);
+    for (int i = 0; i < len; i++)
+        uart_putc(body[i]);
+}
+
+void kprintf(const char *fmt, ...)
+  </script>
+  <p>It measures the prefix first, because next lesson's padding needs to know its length. The conversions keep the start of their digits in one more variable:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="add 1 line" data-weave="in" data-dim="1,4">
+        char *end = buf + sizeof buf;
+        char *digits;
+
+        switch (*p) {
+  </script>
+  <p>Now <code>%d</code> again, with the magnitude worked out in unsigned arithmetic. Replace the whole case:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="replace case 'd'" data-weave="in" data-cut="12" data-dim="1,2,8,9,10">
+        case 'd': {
+            int v = va_arg(ap, int);
+            /* -INT_MIN doesn't fit in an int, but in unsigned arithmetic
+               0u - (unsigned int)INT_MIN is exactly 2147483648. */
+            unsigned int magnitude = v < 0 ? 0u - (unsigned int)v : (unsigned int)v;
+            digits = format_unsigned(magnitude, 10, end);
+            emit_field(v < 0 ? "-" : "", digits, end - digits);
+            break;
+        }
+        case '%':
+  </script>
+  <p><code>(unsigned int)v</code> keeps the same 32 bits and reads them as unsigned. For -42 that's 4294967254, and 0 minus that, wrapped, is 42. <code>end - digits</code> is the number of digits. <code>%u</code> and <code>%x</code> are now two lines each:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="after case 'd', add 8 lines" data-weave="in" data-dim="1,2,3,12">
+            emit_field(v < 0 ? "-" : "", digits, end - digits);
+            break;
+        }
+        case 'u':
+            digits = format_unsigned(va_arg(ap, unsigned int), 10, end);
+            emit_field("", digits, end - digits);
+            break;
+        case 'x':
+            digits = format_unsigned(va_arg(ap, unsigned int), 16, end);
+            emit_field("", digits, end - digits);
+            break;
+        case '%':
+  </script>
+  <p>These cases don't declare variables of their own, so they don't need braces.</p>
+  <aside class="side">Dividing by 10 needs no divide instruction. Clang multiplies by 0xCCCCCCCD with <code>mulhu</code>, which keeps the high 32 bits of the product, then shifts right by 3. That gives <code>value / 10</code> for every 32-bit value, and multiplying is much faster than dividing. Look for <code>mulhu</code> in <code>make dump</code>.</aside>
+
+  <section class="task" data-id="ch3-numbers-task" data-check="ch3-numbers">
+    <h3>Check it</h3>
+    <p>Both builds should now pass every line, from 0 and <code>INT_MIN</code> to <code>UINT_MAX</code> and <code>ffffffff</code>:</p>
+    <div class="cmd"><span>python3 check.py ch3-numbers</span></div>
+    <details class="solution"><summary>kprintf.c, for comparison</summary>
+<!--FILES ch3-numbers: kprintf.c-->
+      <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-src="ch3-numbers/kprintf.c">
+/* kprintf.c: formatted output, from nothing but uart_putc. */
+#include <stdarg.h>
+#include <stddef.h>   /* NULL */
+#include "kprintf.h"
+#include "uart.h"
+
+/* Write the digits of value in base backwards, ending just before end.
+   Return a pointer to the first digit. */
+static char *format_unsigned(unsigned int value, unsigned int base, char *end)
+{
+    const char *digits = "0123456789abcdef";
+    char *p = end;
+    do {
+        *--p = digits[value % base];   /* the lowest digit comes first */
+        value /= base;
+    } while (value != 0);              /* do-while, so 0 still gets one digit */
+    return p;
+}
+
+/* Print prefix (like "-"), then the len bytes of body. */
+static void emit_field(const char *prefix, const char *body, int len)
+{
+    int prefix_len = 0;
+    while (prefix[prefix_len] != '\0')
+        prefix_len++;
+
+    for (int i = 0; i < prefix_len; i++)
+        uart_putc(prefix[i]);
+    for (int i = 0; i < len; i++)
+        uart_putc(body[i]);
+}
+
+void kprintf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+
+    for (const char *p = fmt; *p != '\0'; p++) {
+        if (*p != '%') {
+            uart_putc(*p);
+            continue;
+        }
+        const char *start = p;         /* the '%', for unknown conversions */
+        p++;
+
+        char buf[16];                  /* 32 bits in base 8 or more, with room to spare */
+        char *end = buf + sizeof buf;
+        char *digits;
+
+        switch (*p) {
+        case 'c':
+            uart_putc((char)va_arg(ap, int));   /* a char arrives as an int */
+            break;
+        case 's': {
+            const char *s = va_arg(ap, const char *);
+            if (s == NULL)
+                s = "(null)";
+            while (*s != '\0')
+                uart_putc(*s++);
+            break;
+        }
+        case 'd': {
+            int v = va_arg(ap, int);
+            /* -INT_MIN doesn't fit in an int, but in unsigned arithmetic
+               0u - (unsigned int)INT_MIN is exactly 2147483648. */
+            unsigned int magnitude = v < 0 ? 0u - (unsigned int)v : (unsigned int)v;
+            digits = format_unsigned(magnitude, 10, end);
+            emit_field(v < 0 ? "-" : "", digits, end - digits);
+            break;
+        }
+        case 'u':
+            digits = format_unsigned(va_arg(ap, unsigned int), 10, end);
+            emit_field("", digits, end - digits);
+            break;
+        case 'x':
+            digits = format_unsigned(va_arg(ap, unsigned int), 16, end);
+            emit_field("", digits, end - digits);
+            break;
+        case '%':
+            uart_putc('%');
+            break;
+        default:
+            /* an unknown conversion: print it as it is, so the mistake shows */
+            while (start <= p)
+                uart_putc(*start++);
+            break;
+        }
+    }
+
+    va_end(ap);
+}
+      </script>
+<!--/FILES-->
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Change <code>format_unsigned</code>'s <code>do ... while</code> into a plain <code>while (value != 0)</code> loop. Which lines of the check fail? Put it back.</p>
+      <details class="answer"><summary>Answer</summary><p>Line 01 fails first: <code>%d</code> of 0 prints <code>[]</code> instead of <code>[0]</code>. Lines 07 and 10 print 0 with <code>%u</code> and <code>%x</code>, and fail the same way. For 0, a <code>while</code> loop's test is false at once, so the body never stores a digit.</p></details></li>
+    <li><p>How would you add <code>%o</code>, for octal? How big must <code>buf</code> be for a 32-bit value in base 8?</p>
+      <details class="answer"><summary>Answer</summary><p>One case, like <code>%x</code> with base 8. The largest value, 37777777777 in octal, has 11 digits, so 16 bytes is still enough. Base 2 would need 32, which is why the comment on <code>buf</code> says base 8 or more.</p></details></li>
+    <li><p><code>mulhu</code> is part of the M extension, the <code>m</code> in <code>rv32ima</code>. Change <code>-march</code> to <code>rv32ia_zicsr</code> in the Makefile, then run <code>make clean</code> and <code>make</code>. What fails, and why? Put it back afterwards.</p>
+      <details class="answer"><summary>Answer</summary><p>The link fails with <code>undefined symbol: __udivsi3</code>. Without M there is no multiply or divide instruction, so clang turns <code>value / base</code> into a call to <code>__udivsi3</code>, a helper that normally comes from the compiler's support library (compiler-rt for clang, libgcc for GCC). We don't link one. It's another function clang calls that we never wrote, like <code>memcpy</code> in lesson 3.1.</p></details></li>
+  </ol>
+
+  <section class="design-note">
+    <h2 id="design-note">Design note: why C leaves overflow undefined</h2>
+    <p>Most languages pick an answer for signed overflow. Java wraps round. Rust panics in a debug build and wraps in a release build, and says so. C leaves it undefined, and this lesson showed what that costs: the same source printed garbage at one optimisation level and the right answer at another.</p>
+    <p>The reason is history and speed. In 1989, not every machine used two's complement, so the standard couldn't promise wrapping. Today every machine does, but compilers have come to depend on the rule. If overflow can't happen, then <code>i + 1 &gt; i</code> is always true, a loop counter can be widened to 64 bits, and loops can be rearranged. Those assumptions make real code faster.</p>
+    <p>I think the price is too high for a kernel, where a wrong number can mean a wrong address. But we write C, so the practical answer is to know where overflow can happen and keep that arithmetic unsigned, where wrapping is defined. Negating a value you didn't choose, like an argument to <code>%d</code>, is the classic place. Some kernels go further: Linux builds with <code>-fno-strict-overflow</code>, which tells the compiler to make signed arithmetic wrap.</p>
+  </section>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

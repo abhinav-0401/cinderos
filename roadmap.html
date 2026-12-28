@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roadmap · CinderOS</title>
+<link rel="icon" href="assets/icon.svg">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-root="." data-page="roadmap">
+<main class="home">
+  <section class="hero">
+    <h1>The road to a shell</h1>
+    <p>Eighteen chapters, from the reset vector to a shell running programs from a filesystem you designed. Each chapter ends with something that boots and does more than before. Greyed-out chapters aren't written yet; their descriptions say what they'll cover.</p>
+  </section>
+  <section>
+    <p>The order follows the dependencies: you can't take a trap without knowing the stack, can't schedule without the timer interrupt, can't run user programs without paging, and can't load them without a filesystem. It's close to the order of <i>Operating System in 1,000 Lines</i>, but with every step built up from the problem, and with a real filesystem instead of a tarball.</p>
+    <div class="road" id="roadmap"></div>
+  </section>
+</main>
+<script src="assets/tutorial.js"></script>
+</body>
+</html>

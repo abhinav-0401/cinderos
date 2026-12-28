@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Who saves what · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch1-convention">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 1 · Lesson 3</p>
+  <h1>Who saves what</h1>
+  <p class="lede">The early console learns to print numbers. The first digit comes out right and the other seven come out wrong. Fixing that explains why registers are named <code>t</code>, <code>a</code> and <code>s</code>.</p>
+  <p class="minutes">About 35 minutes.</p>
+
+  <p>When a kernel crashes, the useful information is numbers: which instruction, which address, what cause. Fixed messages can be written in advance, but the numbers are what tell you what went wrong. So the early console needs a way to print a register.</p>
+  <p>We'll print in hexadecimal. Four bits make exactly one hex digit, so a 32-bit register is always eight digits, and each digit takes one shift and one mask. Decimal needs division, and its digits come out in reverse order. We'll do decimal in C, in Chapter 3.</p>
+
+  <h2 id="wish">Printing the device tree address</h2>
+  <p>We have a number to print. The ROM leaves the device tree's address in <code>a1</code>. So far we've only seen it in QEMU's monitor. Let's have the kernel print it, with a function <code>puthex</code> that we'll write next:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="in _start" data-weave="in" data-dim="1,2,9">
+    la   a0, hello
+    call puts
+
+    mv   a0, a1             # where the ROM says the device tree is
+    call puthex
+    li   a0, '\n'
+    call putc
+
+hang:
+  </script>
+  <p><code>boot.S</code> now calls <code>putc</code> too. Until now only <code>early.S</code> could see <code>putc</code>, so we add <code>.globl</code>:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="before putc" data-weave="in" data-dim="1,2,5">
+    addi sp, sp, 16
+    ret
+
+    .globl putc
+putc:                       # a0: the character
+  </script>
+  <p>Now <code>puthex</code>. It calls <code>putc</code>, so it isn't a leaf, and needs a frame to save <code>ra</code>. We write the frame first:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="add at the end" data-weave="append">
+    .globl puthex
+puthex:                     # a0: the number
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    lw   ra, 12(sp)
+    addi sp, sp, 16
+    ret
+  </script>
+  <p>This is a complete function that does nothing yet. The work goes in the middle. The leftmost digit is bits 28 to 31. We shift the number right by 28, mask off everything but the low four bits, and print that digit. Then we shift by 24, 20, and so on down to 0:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="in the middle of puthex" data-weave="in" data-dim="1-3,17">
+puthex:                     # a0: the number
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    mv   t0, a0             # the number
+    li   t1, 28             # how far down to shift the next digit
+puthex_digit:
+    srl  a0, t0, t1
+    andi a0, a0, 0xf        # four bits, one digit
+    li   t2, 10
+    blt  a0, t2, puthex_send
+    addi a0, a0, 'a' - '0' - 10
+puthex_send:
+    addi a0, a0, '0'
+    call putc
+    addi t1, t1, -4
+    bgez t1, puthex_digit
+    lw   ra, 12(sp)
+  </script>
+  <aside class="side">The assembler works out <code>'a' - '0' - 10</code>, which is 39. In ASCII the letters don't come right after the digits, so a digit of ten or more needs 39 extra to land on <code>a</code> to <code>f</code>.</aside>
+  <p>Check it over. <code>ra</code> is saved, the shift goes from 28 down to 0, and every digit from 0 to f is handled. Build it with the same command as always:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="and so on, for ever">
+    CinderOS is awake.
+    8111111111111111111111111111111111111111111111111111111111111111111111111111
+  </script>
+
+  <h2 id="clobber">Why it prints 8111…</h2>
+  <p>The 8 is right. The address is 0x87e00000, so the next digit should be 7. Between the first digit and the second, <code>puthex</code> called <code>putc</code>.</p>
+  <p><code>putc</code> uses <code>t0</code> and <code>t1</code> too. It loads 0x10000000 into <code>t0</code>. It loads the UART's status into <code>t1</code> and masks it to 0x20, which is 32. Both values are still there when <code>putc</code> returns. So in <code>puthex</code>, the number in <code>t0</code> is now 0x10000000. The shift in <code>t1</code> is 32 − 4 = 28. Shifting 0x10000000 right by 28 gives 1. <code>puthex</code> prints 1 and calls <code>putc</code>, which sets <code>t0</code> and <code>t1</code> to the same values again. So it prints 1 for ever.</p>
+  <p>Neither function is wrong on its own. Both used the same registers. All functions share the same 31 registers, and when we wrote <code>putc</code>, two lessons ago, <code>puthex</code> didn't exist.</p>
+  <p>Someone has to save registers around a call. Who? Option one: the <em>caller</em>. Before each call, it saves every register it still needs, and loads them back afterwards. That works, but our loop would save and load two registers for each of the eight digits, even if <code>putc</code> never touched them. Option two: the <em>callee</em>, the function being called. It saves every register it uses and restores them before it returns. That works too. But then a small leaf like our first <code>puts</code> has to save and restore registers its caller probably wasn't using. And leaves are the functions called most often.</p>
+
+  <h2 id="bargain">Caller-saved and callee-saved registers</h2>
+  <p>RISC-V does both. It splits the registers into two groups, and the register names tell you the group.</p>
+  <figure class="sketch">
+    <svg viewBox="0 0 640 236" role="img" aria-label="Two boxes. The left holds t0 to t6, a0 to a7 and ra: anyone may use these, and a call may change them all. The right holds s0 to s11 and sp: you may use these, but you must put back what you found.">
+      <g class="ink">
+        <path d="M24 50 C112 46 204 53 292 48 C295 92 290 138 293 180 C204 184 114 178 26 182 C21 138 27 94 24 50Z"/>
+        <path d="M348 48 C436 52 526 45 614 50 C617 94 612 138 615 182 C526 178 438 184 350 180 C345 136 351 92 348 48Z"/>
+      </g>
+      <g>
+        <text class="hot" x="158" y="36">caller-saved</text><text class="hot" x="482" y="36">callee-saved</text>
+        <text x="158" y="88">t0–t6  a0–a7  ra</text><text x="482" y="88">s0–s11  sp</text>
+        <text class="small" x="158" y="128">use them freely,</text><text class="small" x="158" y="152">lose them at every call</text>
+        <text class="small" x="482" y="128">they survive every call,</text><text class="small" x="482" y="152">so put back what you found</text>
+        <text class="small dim" x="158" y="216">for work in between calls</text><text class="small dim" x="482" y="216">for what must last</text>
+      </g>
+    </svg>
+  </figure>
+  <p>The <code>t</code> registers are temporaries. Any function may use them freely, so any call may change them. The same goes for the <code>a</code> registers and <code>ra</code>. If you need one of these to survive a call, you save it yourself before the call. These are <b>caller-saved</b>.</p>
+  <p>The <code>s</code> registers are saved registers. A function may use one only if it stores the old value first and puts it back before returning. So to the caller, they come back from every call unchanged. These are <b>callee-saved</b>. <code>sp</code> is one too: the first challenge in Lesson 1.2 showed what happens if it isn't restored.</p>
+  <p>So each function picks the cheap option. A leaf works in <code>t</code> and <code>a</code> registers and saves nothing. A function that needs a value to survive calls keeps it in an <code>s</code> register. It saves that register once at the start and restores it once at the end, however many calls it makes in between. No function needs to know which registers another one uses. These rules, plus which registers carry the arguments and that the result comes back in <code>a0</code>, are called the <b>calling convention</b>.</p>
+  <aside class="side">What if there are more than eight arguments? The ninth goes on the stack, and the callee finds it at <code>0(sp)</code>. Chapter 3 covers this, and <a href="../shelf/assembly.html#stack-args">the shelf</a> has an exercise.</aside>
+
+  <h2 id="fix">Using s registers in puthex</h2>
+  <p><code>puthex</code> needs two values to survive each call: the number and the shift. So they go in <code>s0</code> and <code>s1</code>. Our caller may be using those, so first we save their old values in our frame. The frame has 12 bytes unused, so there's room:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="in puthex, replace 3 lines" data-weave="in" data-cut="3" data-dim="1-3,8,10">
+puthex:                     # a0: the number
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    sw   s0, 8(sp)
+    sw   s1, 4(sp)
+    mv   s0, a0             # the number
+    li   s1, 28             # how far down to shift the next digit
+puthex_digit:
+    srl  a0, s0, s1
+    andi a0, a0, 0xf        # four bits, one digit
+  </script>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="at the end of puthex, replace 2 lines" data-weave="in" data-cut="2" data-dim="1-3,8">
+puthex_send:
+    addi a0, a0, '0'
+    call putc
+    addi s1, s1, -4
+    bgez s1, puthex_digit
+    lw   s1, 4(sp)
+    lw   s0, 8(sp)
+    lw   ra, 12(sp)
+  </script>
+  <p><code>t2</code> stays a <code>t</code> register. It's set and used before the call, and not needed after it.</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+    CinderOS is awake.
+    87e00000
+  </script>
+  <p>That's the device tree address the ROM left in <code>a1</code>, printed by our own kernel.</p>
+
+  <h2 id="luck">Two bugs that don't show yet</h2>
+  <p>With these rules, we can spot code that works only by luck. <code>puts</code> keeps its place in the text in <code>t2</code> while it calls <code>putc</code>. That works only because <code>putc</code> doesn't use <code>t2</code>. If we later change <code>putc</code> to use a third <code>t</code> register, which the rules allow, <code>puts</code> breaks, even though nobody changed <code>puts</code>. The fix is the same as in <code>puthex</code>:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="in puts, replace 3 lines" data-weave="in" data-cut="3" data-dim="1-3,6,8,9,11">
+puts:                       # a0: the text, ending in a zero byte
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    sw   s0, 8(sp)
+    mv   s0, a0             # our place in the text: a0 has a new job
+puts_loop:
+    lbu  a0, 0(s0)
+    beqz a0, puts_done
+    call putc
+    addi s0, s0, 1
+    j    puts_loop
+  </script>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="at the end of puts" data-weave="in" data-dim="1,3">
+puts_done:
+    lw   s0, 8(sp)
+    lw   ra, 12(sp)
+  </script>
+  <p>The second bug is in <code>boot.S</code>. The device tree's address is in <code>a1</code>. We call <code>puts</code>, and only after that do we read <code>a1</code>. But <code>a1</code> is caller-saved, so <code>puts</code> may change it. It works only because no function in the early console uses <code>a1</code>. So copy it into <code>s0</code> straight away:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="in _start, replace 1 line" data-weave="in" data-cut="1" data-dim="1,3,4,7">
+    li   sp, 0x80100000     # a stack, growing down from 1 MiB into RAM
+    mv   s0, a1             # the device tree's address, out of harm's way
+    la   a0, hello
+    call puts
+
+    mv   a0, s0
+    call puthex
+  </script>
+  <p>Why doesn't <code>_start</code> save the old <code>s0</code> first? The rule exists to protect the caller's values, and <code>_start</code> has no caller. The ROM jumped here and never gets control back.</p>
+  <p>Build and run. The output is exactly the same as before. That's the problem with this kind of bug: the screen looks the same whether the bug is there or not.</p>
+
+  <h2 id="sixteen">Why frames are 16 bytes</h2>
+  <p>Every frame so far has been 16 bytes, though <code>putc</code> needs only 4. That's another rule of the convention: at every call, <code>sp</code> must be a multiple of 16. Some values must sit at aligned addresses. An 8-byte <code>long long</code> needs a multiple of 8, and the largest RISC-V types need 16. If <code>sp</code> is always a multiple of 16, the compiler can put any of them at a fixed offset in the frame and know it's aligned. Otherwise, every function with such a variable would have to check <code>sp</code> and adjust it first.</p>
+  <p>We have no such variables, and QEMU wouldn't complain. But in the next lesson C code uses our stack, and C assumes <code>sp</code> is a multiple of 16. A frame that needs more than 16 bytes takes 32.</p>
+
+  <section class="task" data-id="ch1-convention-task" data-check="ch1-convention">
+    <h3>Check against a putc that changes every t and a register</h3>
+    <p>These bugs don't show on the screen, so this check makes them show. In its copy of your kernel, it wraps your <code>putc</code> in one that does the same job and then fills every <code>t</code> and <code>a</code> register with junk, which the convention allows. It also checks that your functions give back every <code>s</code> register unchanged.</p>
+    <div class="cmd"><span>python3 check.py ch1-convention</span></div>
+    <details class="solution"><summary>Both files, for comparison</summary>
+      <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-src="ch1-convention/boot.S">
+# boot.S: the first code of ours that the machine runs.
+
+    .text
+    .globl _start
+
+_start:
+    csrr t0, mhartid        # which hart is this?
+    bnez t0, hang           # only hart 0 goes on
+
+    li   sp, 0x80100000     # a stack, growing down from 1 MiB into RAM
+    mv   s0, a1             # the device tree's address, out of harm's way
+    la   a0, hello
+    call puts
+
+    mv   a0, s0
+    call puthex
+    li   a0, '\n'
+    call putc
+
+hang:
+    j    hang               # nobody to return to, so stay here
+
+    .section .rodata
+hello:
+    .asciz "CinderOS is awake.\n"
+      </script>
+      <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-src="ch1-convention/early.S">
+# early.S: the early console. It needs nothing but a UART.
+
+    .text
+
+    .globl puts
+puts:                       # a0: the text, ending in a zero byte
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    sw   s0, 8(sp)
+    mv   s0, a0             # our place in the text: a0 has a new job
+puts_loop:
+    lbu  a0, 0(s0)
+    beqz a0, puts_done
+    call putc
+    addi s0, s0, 1
+    j    puts_loop
+puts_done:
+    lw   s0, 8(sp)
+    lw   ra, 12(sp)
+    addi sp, sp, 16
+    ret
+
+    .globl putc
+putc:                       # a0: the character
+    addi sp, sp, -16        # take a frame
+    sw   ra, 12(sp)
+    li   t0, '\n'
+    bne  a0, t0, putc_send
+    li   a0, '\r'           # a new line needs a return first
+    call putc
+    li   a0, '\n'
+putc_send:
+    li   t0, 0x10000000
+putc_wait:
+    lbu  t1, 5(t0)          # the UART's status
+    andi t1, t1, 0x20       # room for another byte?
+    beqz t1, putc_wait
+    sb   a0, 0(t0)
+    lw   ra, 12(sp)
+    addi sp, sp, 16         # give it back
+    ret
+
+    .globl puthex
+puthex:                     # a0: the number
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    sw   s0, 8(sp)
+    sw   s1, 4(sp)
+    mv   s0, a0             # the number
+    li   s1, 28             # how far down to shift the next digit
+puthex_digit:
+    srl  a0, s0, s1
+    andi a0, a0, 0xf        # four bits, one digit
+    li   t2, 10
+    blt  a0, t2, puthex_send
+    addi a0, a0, 'a' - '0' - 10
+puthex_send:
+    addi a0, a0, '0'
+    call putc
+    addi s1, s1, -4
+    bgez s1, puthex_digit
+    lw   s1, 4(sp)
+    lw   s0, 8(sp)
+    lw   ra, 12(sp)
+    addi sp, sp, 16
+    ret
+      </script>
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>So far <code>puthex</code> has one caller, which prints one number. Without adding any functions, make <code>_start</code> print <code>sp</code> too. What do you expect to see? Remove it afterwards.</p>
+      <details class="answer"><summary>Answer</summary><p><code>mv a0, sp</code>, then the same three lines as before. You should see 80100000. <code>_start</code> has no frame, and when <code>puts</code> returned, <code>sp</code> was back where it started.</p></details></li>
+    <li><p>After sending the <code>\r</code>, <code>putc</code> runs <code>li a0, '\n'</code>. Why can't it use the character it was given, and why doesn't it need an <code>s</code> register to keep it?</p>
+      <details class="answer"><summary>Answer</summary><p><code>a0</code> was overwritten with <code>'\r'</code>, and the call could have changed it anyway. But <code>putc</code> only reaches that line if the character was <code>\n</code>. So it already knows the value and can just load it again. That's cheaper than saving it.</p></details></li>
+  </ol>
+
+  <section class="design-note">
+    <h2 id="design-note">Design note: the hardware doesn't enforce the convention</h2>
+    <p>The CPU knows nothing about any of this. To the CPU, <code>s0</code> and <code>t0</code> are just registers 8 and 5. Any instruction can overwrite either one. The calling convention is a document. It works because every RISC-V compiler follows the same one.</p>
+    <p>It could have been done in hardware. The VAX had a call instruction that read which registers a function wanted kept, and saved them for it, along with much else. It was convenient, and known for being slow. The CPU did everything any function might need on every call, even for a leaf that needed nothing. The RISC designers saw that a compiler knows exactly what each function needs, so they left the job to the compiler.</p>
+    <p>I think they were right, but this lesson showed the cost. When code breaks the rules, nothing reports it. The damage shows up later, in another function, and only if that function used the register. A compiler follows the rules every time. People writing assembly by hand, like us, will break them again. So when a value in this kernel changes and no line of code seems to change it, look for a call before it, and check whether the value was in a <code>t</code> register.</p>
+  </section>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

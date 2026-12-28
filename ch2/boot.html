@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From reset to C · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch2-boot">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 2 · Lesson 1</p>
+  <h1>From reset to C</h1>
+  <p class="lede">In Chapter 1, <code>boot.S</code> did the work and called C for one line. Now we turn that round. <code>boot.S</code> gets the machine ready for C and calls a C function, <code>kmain</code>, which runs the kernel from then on.</p>
+  <p class="minutes">About 30 minutes.</p>
+
+  <p>By the end of this chapter the kernel will start in C, decide its own memory layout, build with <code>make</code>, and talk through a real driver for the serial port. That takes six lessons. This first one moves the kernel into C as early as it can go.</p>
+
+  <h2 id="needs">What C needs before it can run</h2>
+  <p>A C program on your Mac takes a lot for granted. Someone has given it a stack. Only one copy of it runs at the start. Its global variables without a value start at 0. And it was loaded at the addresses it was linked for. On our machine, nobody does any of that for us.</p>
+  <p>We already have the first two. Chapter 1 set <code>sp</code> before the first call, and sent every hart except hart 0 to a loop. So we can call C now. Lesson 2.2 deals with the zeros, and lesson 2.3 with the addresses.</p>
+
+  <h2 id="boot">A shorter boot.S</h2>
+  <p>Replace everything in <code>os/boot.S</code> with this:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="replace the whole file" data-weave="replace">
+# boot.S: the first code of ours that the machine runs.
+
+    .text
+    .globl _start
+
+_start:
+    csrr t0, mhartid        # which hart is this?
+    bnez t0, park           # only hart 0 goes on
+
+    li   sp, 0x80100000     # a stack, growing down from 1 MiB into RAM
+
+    call kmain              # kmain shouldn't return, but if it does...
+
+park:                       # ...it comes here, like the other harts
+    j    park
+  </script>
+  <p>The first part is the same as before: pick hart 0, set <code>sp</code>. The calls to <code>puts</code> and <code>report</code> and the two strings are gone. Printing is C's job now.</p>
+  <p><code>call kmain</code> jumps into C. The name is ours. <code>main</code> is only special when an operating system starts the program, and here nothing does. <code>kmain</code> should never return. If it does, its <code>ret</code> comes back to the line after the call, which is <code>park</code>. Hart 1 and the others are already waiting there.</p>
+  <aside class="side"><code>a0</code> and <code>a1</code> still hold the hart's number and the device tree's address from the reset ROM. Nothing here uses them yet. Challenge 2 does.</aside>
+
+  <h2 id="kmain">kmain</h2>
+  <p>Now the C side. Create <code>os/kmain.c</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-note="create new file" data-weave="new">
+/* kmain.c: the kernel's C code starts here. */
+
+/* in early.S */
+void puts(const char *text);
+
+void kmain(void)
+{
+    puts("CinderOS is running C.\n");
+}
+  </script>
+  <p>This is the <code>puts</code> from <code>early.S</code>. The declaration tells C how to call it: one pointer, in <code>a0</code>. <code>early.S</code> and <code>report.c</code> stay in the kernel, unchanged.</p>
+  <p>The build command gets <code>kmain.c</code> at the end. <code>boot.S</code> must stay first. <code>-Ttext=0x80000000</code> puts the code at that address in the order of the files, so the first file's first instruction is the one the reset ROM jumps to. Lesson 2.3 gets rid of that rule.</p>
+  <div class="cmd"><span>$LLVM/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -ffreestanding -O2 -nostdlib -fuse-ld=lld -Wl,-Ttext=0x80000000 -o kernel.elf boot.S early.S report.c kmain.c</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="after running it as usual">
+    CinderOS is running C.
+  </script>
+  <p>Only four lines of assembly run before C. Leave QEMU running for the next step.</p>
+
+  <h2 id="spin">A loop that never rests</h2>
+  <p><code>kmain</code> printed its line and returned, and hart 0 went to <code>park</code>. The machine looks idle. Open a second terminal and ask how much CPU time QEMU is using:</p>
+  <div class="cmd"><span>ps -o %cpu -p $(pgrep qemu-system-riscv32)</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+     %CPU
+    100.0
+  </script>
+  <p>One whole core of your Mac. <code>j park</code> is an instruction like any other. The hart runs it, then runs it again, hundreds of millions of times a second, and QEMU emulates every one. A real chip would do the same and turn the work into heat.</p>
+  <p>RISC-V has an instruction for this: <code class="i">wfi</code>, “wait for interrupt”. The hart stops running instructions until an interrupt is pending. We haven't turned any interrupts on (that's Chapter 5), so it waits for good. Stop QEMU and add it:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="in park, add 1 line" data-weave="in" data-dim="1,3">
+park:                       # ...it comes here, like the other harts
+    wfi                     # sleep until an interrupt (none are on yet)
+    j    park
+  </script>
+  <p>We keep <code>j park</code> after it. The RISC-V specification lets <code>wfi</code> return at any time, even with no interrupt, so code must not count on it staying asleep. If the hart wakes, the jump puts it straight back.</p>
+  <aside class="side"><code>wfi</code> is only a hint. A chip may treat it as an instruction that does nothing, and the loop would still be correct.</aside>
+  <p>Build, run, and ask again:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+     %CPU
+      0.0
+  </script>
+  <p>Same output, and the core is free.</p>
+
+  <h2 id="harts">Every hart ends up in park</h2>
+  <p>Hart 0 now reaches <code>park</code> after <code>kmain</code>. The others go there from the second instruction. So with any number of harts, one of them prints and all of them sleep. You can see it with <code>-smp 4</code> added to the QEMU command: one line, and still 0.0 for the CPU.</p>
+  <p>Notice what <code>kmain</code> can't do yet. Give it a global variable and the variable might not start at 0. We'll see that happen in the next lesson.</p>
+
+  <section class="task" data-id="ch2-boot-task" data-check="ch2-boot">
+    <h3>Check it</h3>
+    <p>The check builds your kernel with the command above. It boots it with one hart and then with two, and checks that the output is the same. Then it measures how much CPU time QEMU used in two seconds:</p>
+    <div class="cmd"><span>python3 check.py ch2-boot</span></div>
+    <details class="solution"><summary>Both changed files, for comparison</summary>
+<!--FILES ch2-boot: boot.S kmain.c-->
+      <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-src="ch2-boot/boot.S">
+# boot.S: the first code of ours that the machine runs.
+
+    .text
+    .globl _start
+
+_start:
+    csrr t0, mhartid        # which hart is this?
+    bnez t0, park           # only hart 0 goes on
+
+    li   sp, 0x80100000     # a stack, growing down from 1 MiB into RAM
+
+    call kmain              # kmain shouldn't return, but if it does...
+
+park:                       # ...it comes here, like the other harts
+    wfi                     # sleep until an interrupt (none are on yet)
+    j    park
+      </script>
+      <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-src="ch2-boot/kmain.c">
+/* kmain.c: the kernel's C code starts here. */
+
+/* in early.S */
+void puts(const char *text);
+
+void kmain(void)
+{
+    puts("CinderOS is running C.\n");
+}
+      </script>
+<!--/FILES-->
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Delete the two instructions after <code>park:</code>, but keep the label. Build and run. What happens after the line is printed, and why?</p>
+      <details class="answer"><summary>Answer</summary><p>The line prints, then nothing. With no instructions after <code>park:</code>, the label points at the next code in memory, which is <code>puts</code> in <code>early.S</code>. So when <code>kmain</code> returns, the hart runs straight into <code>puts</code>. <code>a0</code> happens to be 0, so <code>puts</code> loads a byte from address 0, and that faults. There's no trap handler yet, so the CPU jumps to address 0 and faults there for ever. <code>-d int</code> shows a <code>fault_load</code> at the <code>lbu</code> in <code>puts</code>, then endless <code>fault_fetch</code> at 0. Put the two lines back.</p></details></li>
+    <li><p>Nothing in <code>_start</code> touches <code>a0</code> or <code>a1</code>. Change <code>kmain</code> to <code>void kmain(unsigned int hart, unsigned int tree)</code>, declare <code>report</code>, and print both. What do you see? Then put <code>kmain</code> back as it was.</p>
+      <details class="answer"><summary>Answer</summary><p><code>hart: 00000000</code> and <code>device tree: 87e00000</code>. The reset ROM left the hart's number in <code>a0</code> and the device tree's address in <code>a1</code>, and the calling convention says that's where the first two arguments are. So C finds them as parameters, with no extra code.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CinderOS · an operating system from the reset vector up</title>
+<link rel="icon" href="assets/icon.svg">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-root="." data-page="home">
+<main class="home">
+  <section class="hero">
+    <h1>Cinder<span class="ember">OS</span></h1>
+    <p>Build an operating system yourself, starting from the first instruction a 32-bit RISC-V CPU runs after reset. You'll know why each address, control register and keyword is what it is. Nothing is handed to you as magic, and nothing is a tarball pretending to be a filesystem.</p>
+  </section>
+
+  <section id="what">
+    <h2>What you'll build</h2>
+    <p>A small but real kernel, on the scale of early UNIX or MS-DOS 3, running on QEMU's emulated <code>virt</code> board:</p>
+    <ul>
+      <li>It boots from reset, with no firmware underneath: you write every instruction after QEMU's six-instruction ROM.</li>
+      <li>It handles traps and timer interrupts, manages memory with paging, and runs user programs in user mode with system calls.</li>
+      <li>It schedules processes and drives a virtio disk.</li>
+      <li>It stores files in a filesystem <b>you design</b>, with a <code>mkfs</code> tool you also write.</li>
+      <li>It ends with a shell: <code>ls</code>, <code>cat</code>, <code>echo</code>, and programs you compile and run on it.</li>
+    </ul>
+    <p>The <a href="roadmap.html">roadmap</a> shows the whole path. Chapters 0 to 3 are written; the rest are greyed out until they are.</p>
+  </section>
+
+  <section id="how">
+    <h2>How each lesson works</h2>
+    <p>You write one program, the kernel, and you type every line of it. A lesson takes 30 to 40 minutes. It says what we want next, writes the code that wants it, and then goes and writes whatever that code turned out to need, a few lines at a time. When the simple version isn't good enough, you run it and watch it fail before anybody explains the cure.</p>
+    <p>Each snippet says which file it belongs to and where it goes; dimmed lines are ones you already have. There are no copy buttons, because typing is where you notice what you don't understand yet. Every piece of output was captured from a real run on an M4 MacBook Air. At the end of a lesson, <code>python3 check.py</code> builds a copy of your kernel, boots it and tells you whether it's right, and the challenges after that are optional, with answers in folds.</p>
+    <p>You write the kernel in the <code>os/</code> folder and run it in QEMU. Chapter 0 gives its few assembly instructions a few words each. Chapter 1 assumes basic RISC-V assembly: registers, loads and stores, branches, loops. If that's new or rusty, start with <a href="ch-1/index.html">Chapter −1</a>, which runs in your browser; there's <a href="shelf/assembly.html">more practice on the shelf</a>. Every instruction in the code links to <a href="shelf/isa.html">its entry on the instruction shelf</a>, and flags and tools are in <a href="shelf/toolbox.html">the toolbox</a>.</p>
+  </section>
+
+  <section id="toolchain">
+    <h2>The toolchain</h2>
+    <p>Three Homebrew packages, which you install in <a href="ch0/index.html#install">lesson 0.1</a>:</p>
+    <div class="cmd"><span>brew install llvm lld qemu</span></div>
+    <ul>
+      <li><b>llvm</b>: clang, a C compiler that can target RISC-V (Apple's clang can't), plus <code>llvm-objdump</code> and <code>llvm-readelf</code> to look inside what it builds.</li>
+      <li><b>lld</b>: the LLVM linker, <code>ld.lld</code>, which understands RISC-V ELF files and linker scripts.</li>
+      <li><b>qemu</b>: <code>qemu-system-riscv32</code>, the emulated machine your kernel runs on.</li>
+    </ul>
+    <p>You also need Python 3 (for <code>check.py</code>) and <code>make</code>, both already on macOS.</p>
+  </section>
+
+  <section id="progress">
+    <h2>Your progress</h2>
+    <p id="progress-summary">Progress is saved in this browser.</p>
+    <div id="lesson-index"></div>
+    <p class="reset-link"><a href="#" id="reset-progress">Reset progress saved in this browser</a></p>
+  </section>
+</main>
+<script src="assets/tutorial.js"></script>
+</body>
+</html>

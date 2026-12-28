@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calls, and the problem of ra · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch1-calls">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 1 · Lesson 1</p>
+  <h1>Calls, and the problem of ra</h1>
+  <p class="lede">We make the kernel print a whole sentence. That takes two functions, and when one calls the other, the first one loses its return address.</p>
+  <p class="minutes">About 35 minutes.</p>
+
+  <p>At the end of the last chapter, the machine failed without printing anything. Before the kernel does real work, we want it to be able to print error messages.</p>
+  <p>Soon we'll write C, and C will get a proper console. But C can't run at the very start of boot, and things can go wrong there. Later, the C code itself may be what's broken. So real kernels keep an <b>early console</b>: a few small printing functions that depend on nothing else. Ours is in assembly, and we keep it for the whole course. By the end of this chapter it prints text and numbers. Along the way you'll see how function calls work on RISC-V.</p>
+  <aside class="side">This chapter assumes you can read loads, stores, branches and loops. If a line stops you, its mnemonic links to an explanation, and <a href="../ch-1/index.html">Chapter −1</a> covers the rest.</aside>
+
+  <h2 id="wish">Calling puts</h2>
+  <p>So far we print one letter. To print a sentence, we could write two instructions per character. Instead we'll write a function, <code>puts</code>, that takes the address of some text and prints it. We start with the call, and write <code>puts</code> itself after that:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="replace 3 lines" data-weave="in" data-cut="3" data-dim="1,6">
+    bnez t0, hang           # only hart 0 goes on
+
+    la   a0, hello
+    call puts
+
+hang:
+  </script>
+  <p>Arguments to a function go in registers <code>a0</code> to <code>a7</code>. The <code>a</code> stands for argument. <code>puts</code> takes one: the address of <code>hello</code>. <code>hello</code> is a string we add at the end of the file:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="add at the end" data-weave="append">
+    .section .rodata
+hello:
+    .asciz "CinderOS is awake.\n"
+  </script>
+  <aside class="side"><code>.rodata</code> means “read-only data”: the section for constants. We haven't told the linker where to put it, so it goes right after the code. In Chapter 2 we choose the place ourselves.</aside>
+  <p>The <code>z</code> in <code>.asciz</code> means zero. It adds a zero byte after the text, like a C string, so the printing code knows where to stop.</p>
+  <p>Now we write <code>puts</code>. It goes in a new file, <code>early.S</code>, for the early console. <code>boot.S</code> gets rewritten in a later chapter; <code>early.S</code> doesn't.</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="create new file" data-weave="new">
+# early.S: the early console. It needs nothing but a UART.
+
+    .text
+
+    .globl puts
+puts:                       # a0: the text, ending in a zero byte
+    li   t0, 0x10000000
+puts_loop:
+    lbu  t1, 0(a0)
+    beqz t1, puts_done
+    sb   t1, 0(t0)
+    addi a0, a0, 1
+    j    puts_loop
+puts_done:
+    ret
+  </script>
+  <p>This is our old store to the UART inside a loop. Load a byte. If it's zero, stop. Otherwise send it and move to the next byte. <code>.globl puts</code> makes the name visible to other files, so <code>boot.S</code> can call it.</p>
+  <p>The build command now lists two files. <code>boot.S</code> must come first. The linker places code in the order of the files, and the first instruction at 0x80000000 must be <code>_start</code>.</p>
+  <div class="cmd"><span>$LLVM/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -nostdlib -fuse-ld=lld -Wl,-Ttext=0x80000000 -o kernel.elf boot.S early.S</span></div>
+  <div class="cmd"><span>qemu-system-riscv32 -machine virt -bios none -nographic -serial mon:stdio -kernel kernel.elf</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+    CinderOS is awake.
+  </script>
+  <p>It works. The CPU jumped to <code>puts</code>, and when <code>puts</code> finished, it came back to the line after the <code>call</code>. But nothing in <code>puts</code> names that line. So how did <code>ret</code> know where to go?</p>
+
+  <h2 id="ra">How call and ret work</h2>
+  <p>Run <code>llvm-objdump -d kernel.elf</code> to see what <code>call</code> became:</p>
+  <script type="text/x-code" data-lang="dis" data-title="kernel.elf" data-note="part of it">
+    80000008: 00001517     	auipc	a0, 0x1
+    8000000c: 02c50513     	addi	a0, a0, 0x2c
+    80000010: 008000ef     	jal	0x80000018 <puts>
+
+    80000014 <hang>:
+    80000014: 0000006f     	j	0x80000014 <hang>
+  </script>
+  <aside class="side">Every instruction here is four bytes, so the next instruction is at this address plus 4. <code>jal</code> computes the return address that way.</aside>
+  <p><code class="i">jal</code> means “jump and link”. It does two things. It jumps to <code>puts</code>. And it writes the address of the next instruction, 0x80000014, into the register <code>ra</code>, the <b>return address</b>. <code class="i">ret</code> jumps to whatever address is in <code>ra</code>.</p>
+  <p>That's all a function call is on RISC-V. The CPU keeps no list of who called whom. It has no idea of being “inside a function”. <code>jal</code> saves one return address in <code>ra</code>, and <code>ret</code> uses it. Remember that there's only one <code>ra</code>.</p>
+
+  <h2 id="putc">Waiting for the UART: putc</h2>
+  <p>Our loop has a flaw. A serial port is slow. At 115,200 bits a second, one character takes about 87 microseconds to send. A CPU runs thousands of instructions in that time. If we send the next character too soon, a real UART drops one. So we should ask the UART if it's ready first. Its status register is at offset 5. Bit 5 of it (value 0x20) is set when there's room for another byte.</p>
+  <p>QEMU's UART is always ready, so our loop works in QEMU. It would fail on a real board. So we'll check the status. Sending one character is now a few lines of its own, and other functions will want it too, so we make it a function, <code>putc</code>. First we change <code>puts</code> to call it:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="in puts, replace 5 lines" data-weave="in" data-cut="5" data-dim="1,3,8,9">
+puts:                       # a0: the text, ending in a zero byte
+    mv   t2, a0             # our place in the text: a0 has a new job
+puts_loop:
+    lbu  a0, 0(t2)
+    beqz a0, puts_done
+    call putc
+    addi t2, t2, 1
+    j    puts_loop
+puts_done:
+  </script>
+  <p><code>putc</code> takes its character in <code>a0</code>. But <code>a0</code> holds <code>puts</code>'s own argument, the text address. So <code>puts</code> first copies that address into <code>t2</code> and walks the text with <code>t2</code>. Now <code>putc</code>:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="add at the end" data-weave="append">
+putc:                       # a0: the character
+    li   t0, 0x10000000
+putc_wait:
+    lbu  t1, 5(t0)          # the UART's status
+    andi t1, t1, 0x20       # room for another byte?
+    beqz t1, putc_wait
+    sb   a0, 0(t0)
+    ret
+  </script>
+  <p>Build it and run it. Wait a couple of seconds.</p>
+
+  <h2 id="lost">puts doesn't stop</h2>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="there's about 2 KB; unprintable bytes left out">
+    CinderOS is awake.
+    8(riscv-virtioqemriscv-virtio,qemupoweroffUUsyscon-poweroffrebootww
+    syscon-reboot00platform-bus@4000000d,qemu,platformsimple-busemo
+    memory@80000000memory<cpustcpu@0cpu<okayriscv ...
+    ... rtc@101000ud<google,goldfish-rtcserial@10000000 ...
+    ... test@100000<!sifive,test1sifive,test0syscon ...
+  </script>
+  <aside class="side">Some of the unprintable bytes are terminal control codes. If your terminal acts strangely after you quit, type <code>reset</code> and press Return.</aside>
+  <p>Our message printed. Then, after a pause, about 2 KB of other text came out. We have no code that prints anything like this.</p>
+  <p>Look at what's in it: <code>memory@80000000</code>, <code>serial@10000000</code>, and our off switch, <code>test@100000</code>. That's the device tree, which sits 126 MiB higher in memory. So <code>puts</code> printed our message, reached the zero byte at the end, and kept going. All the RAM in between is zero, so nothing printed for a while. Then it reached the device tree and printed that.</p>
+  <p>But the loop does stop at a zero: <code>beqz a0, puts_done</code> jumps to <code>ret</code>. And <code>ret</code> jumps to the address in <code>ra</code>. When <code>_start</code> called <code>puts</code>, <code>ra</code> was 0x80000014, the address of <code>hang</code>. Then <code>puts</code> ran <code>call putc</code>. That call wrote its own return address into <code>ra</code>, replacing 0x80000014. There's only one <code>ra</code>, and the second call overwrote it.</p>
+  <figure class="sketch">
+    <svg viewBox="0 0 640 238" role="img" aria-label="The register ra holds one address. The first call writes the way back to hang in it. The second call, inside puts, crosses that out and writes the way back to addi in puts. When puts returns, it goes there.">
+      <g class="ink">
+        <path d="M232 60 C292 57 350 63 410 59 C413 90 408 121 411 151 C351 154 292 149 234 153 C229 122 235 91 232 60Z"/>
+        <path d="M252 96 C290 91 345 93 390 88"/>
+        <path d="M126 82 C158 78 194 88 224 84 M213 76 C217 79 221 81 225 84 C221 88 218 92 215 95"/>
+        <path d="M126 150 C158 150 190 138 224 131 M211 127 C216 128 220 129 225 130 C222 134 219 139 217 143"/>
+        <path d="M417 116 C450 112 480 122 512 118 M501 109 C505 112 509 115 513 118 C509 122 506 125 503 129"/>
+      </g>
+      <g>
+        <text x="321" y="44">ra</text>
+        <text class="small dim" x="321" y="97">back to hang</text><text class="small hot" x="321" y="133">back to puts</text>
+        <text class="small" x="66" y="80">call puts</text><text class="small" x="66" y="158">call putc</text>
+        <text x="548" y="125">ret</text>
+        <text class="small" x="321" y="200">puts finishes, and is sent back into puts</text>
+      </g>
+    </svg>
+  </figure>
+  <p><code>putc</code> always returns correctly, to the <code>addi t2, t2, 1</code> after the call. At the end of the message, <code>puts</code> runs its own <code>ret</code>. <code>ra</code> still holds the address of that same <code>addi</code>. So <code>puts</code> jumps back into its own loop, steps past the zero, and keeps reading. Every zero byte sends it round again. It never gets out, and reads on until the end of RAM.</p>
+  <p>No instruction did anything wrong here. <code>putc</code> uses the same <code>ret</code> and works fine, because <code>putc</code> doesn't call any other function. A function that calls nothing is a <b>leaf</b>. For a leaf, one <code>ra</code> is enough. <code>puts</code> stopped being a leaf when we made it call <code>putc</code>.</p>
+
+  <h2 id="fix">Saving ra in a register</h2>
+  <p>The fix: before <code>puts</code> calls anything, it copies <code>ra</code> somewhere safe, and copies it back before <code>ret</code>. <code>t3</code> is free:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="at the start of puts" data-weave="in" data-dim="1,3">
+puts:                       # a0: the text, ending in a zero byte
+    mv   t3, ra             # putc is about to overwrite it
+    mv   t2, a0             # our place in the text: a0 has a new job
+  </script>
+  <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-note="at the end of puts" data-weave="in" data-dim="1,3">
+puts_done:
+    mv   ra, t3
+    ret
+  </script>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+    CinderOS is awake.
+  </script>
+  <p>The message prints once, and nothing follows. The kernel is back in <code>hang</code>.</p>
+  <p>This works, but it doesn't scale. <code>t3</code> is safe only because <code>putc</code> doesn't use it. Now suppose another function calls <code>puts</code>. It needs to save its own <code>ra</code> too, and <code>t3</code> is taken, so it uses <code>t4</code>. A function that calls <em>that</em> one needs <code>t5</code>. We have about thirty registers. A kernel has thousands of functions, and each would need to know which registers every other one uses. That can't work.</p>
+  <p>But we have lots of memory. The next lesson saves <code>ra</code> there.</p>
+
+  <section class="task" data-id="ch1-calls-task" data-check="ch1-calls">
+    <h3>Check that puts stops</h3>
+    <p>Run this from the course folder. After your message, the check keeps listening for a while to make sure nothing else prints:</p>
+    <div class="cmd"><span>python3 check.py ch1-calls</span></div>
+    <details class="solution"><summary>Both files, for comparison</summary>
+      <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-src="ch1-calls/boot.S">
+# boot.S: the first code of ours that the machine runs.
+
+    .text
+    .globl _start
+
+_start:
+    csrr t0, mhartid        # which hart is this?
+    bnez t0, hang           # only hart 0 goes on
+
+    la   a0, hello
+    call puts
+
+hang:
+    j    hang               # nobody to return to, so stay here
+
+    .section .rodata
+hello:
+    .asciz "CinderOS is awake.\n"
+      </script>
+      <script type="text/x-code" data-lang="asm" data-title="os/early.S" data-src="ch1-calls/early.S">
+# early.S: the early console. It needs nothing but a UART.
+
+    .text
+
+    .globl puts
+puts:                       # a0: the text, ending in a zero byte
+    mv   t3, ra             # putc is about to overwrite it
+    mv   t2, a0             # our place in the text: a0 has a new job
+puts_loop:
+    lbu  a0, 0(t2)
+    beqz a0, puts_done
+    call putc
+    addi t2, t2, 1
+    j    puts_loop
+puts_done:
+    mv   ra, t3
+    ret
+
+putc:                       # a0: the character
+    li   t0, 0x10000000
+putc_wait:
+    lbu  t1, 5(t0)          # the UART's status
+    andi t1, t1, 0x20       # room for another byte?
+    beqz t1, putc_wait
+    sb   a0, 0(t0)
+    ret
+      </script>
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Build with the files the other way round: <code>early.S</code> before <code>boot.S</code>. Predict what happens before you run it. Then check with <code>llvm-objdump -d</code>.</p>
+      <details class="answer"><summary>Answer</summary><p>Nothing prints. <code>puts</code> is now at 0x80000000, so it runs first. <code>a0</code> holds what the ROM left there: 0, the hart number. <code>puts</code> treats 0 as the address of the text and loads from it. There's nothing at address 0, so the CPU traps. <code>mtvec</code> is still 0, so it jumps to 0, which fails again, over and over, as in Lesson 0.3.</p></details></li>
+    <li><p>Change <code>.asciz</code> to <code>.ascii</code>, which leaves out the zero byte. The message still prints correctly. Why? And why is that worse than if it broke?</p>
+      <details class="answer"><summary>Answer</summary><p><code>hello</code> is the last thing in the program. The byte after it is unused RAM, and QEMU's unused RAM is zero. So the bug is there, but you can't see it. It shows up later: when someone adds a second string after the first, or on a board whose RAM starts full of random bytes. Put the <code>z</code> back.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

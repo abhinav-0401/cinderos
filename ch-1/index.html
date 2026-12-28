@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The language underneath · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/rvsim.css">
+</head>
+<body data-root=".." data-lesson="pre-asm">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter −1 · Lesson 1</p>
+  <h1>The language underneath</h1>
+  <p class="lede">We turn one line of C into RISC-V assembly by hand. We get it wrong twice, fix it, and then compare it with what a compiler writes.</p>
+  <p class="minutes">About 35 minutes, with nothing to install. If you can already read <code>sw zero, 0(t0)</code> easily, skip to Chapter 0.</p>
+
+  <p>Your 6502 and CHIP-8 emulators ran a loop: fetch a number, decode it, do what it says, go to the next one. There you wrote the machine, and the numbers came from someone else's program. In this course the machine already exists, and we write the numbers.</p>
+  <aside class="side">This chapter is a much shorter version of mcyoung's <a href="https://mcyoung.xyz/2021/11/29/assembly-1/">Understanding Assembly, Part I</a>. Read that for more detail, including how other processors differ.</aside>
+  <p>We don't write the numbers by hand. <b>Assembly</b> is the same program written as words, one line per instruction. An assembler turns each line into its number, and that's nearly all it does. There are no expressions, loops or variables. The language is small rather than hard. The work is learning how to say ordinary things with it.</p>
+  <p>Here's the ordinary thing we'll say. Before our kernel can run its C code, it has to fill a stretch of memory with zeros. Chapter 2 explains why. In C it's one line:</p>
+  <script type="text/x-code" data-lang="c" data-title="what we want">
+while (p < end)
+    *p++ = 0;
+  </script>
+  <p>On this page we do the compiler's job and translate it. The page has a small RISC-V computer to try things on. In Chapter 2 you'll type this same loop into your kernel.</p>
+
+  <h2 id="registers">Registers</h2>
+  <p><code>p</code> is a variable, and the machine has no variables. It has 32 <b>registers</b> of 32 bits each. All arithmetic happens in registers. Memory is only for loading values from and storing them back.</p>
+  <p>The hardware names them <code>x0</code> to <code>x31</code>. Assembly code uses names that say what each one is for. <code>t0</code> to <code>t6</code> are temporaries for scratch work, and they're all we need today. <code>a0</code> to <code>a7</code> carry function arguments. <code>s0</code> to <code>s11</code> are explained in the next lesson. Finally, <code>zero</code> always reads as 0, and writing to it does nothing. It turns out to be very useful.</p>
+  <p>We'll keep <code>p</code> in <code>t0</code>. It has to start at the beginning of the memory we want to clear. So first we need some memory, filled with a value we'll recognise:</p>
+  <script type="text/x-code" data-lang="asm" data-title="the data">
+    .data
+junk:
+    .word 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef
+junk_end:
+    .word 0xcafebabe        # somebody else's. Hands off
+  </script>
+  <p>None of these lines is an instruction. Words starting with a dot are <b>directives</b>: commands to the assembler. <code>.data</code> says data follows, and <code>.word</code> puts those 32-bit values in memory. A name followed by a colon is a <b>label</b>. It names an address, so other lines can use that address without knowing the number. This line puts the address of <code>junk</code> in <code>t0</code>:</p>
+  <script type="text/x-code" data-lang="asm">
+    la   t0, junk           # p = junk
+  </script>
+  <p>The operation comes first, then the register that gets the result, then the inputs. <code>la</code> means “load address”. Almost every RISC-V instruction has this order: destination on the left, like <code>p = junk</code> in C.</p>
+
+  <h2 id="store">Storing one zero</h2>
+  <p>Now <code>*p = 0</code>. This is one of the instructions that doesn't follow that order:</p>
+  <script type="text/x-code" data-lang="asm">
+    sb   zero, 0(t0)        # *p = 0
+  </script>
+  <p><code>sb</code> means “store byte”. A store doesn't put its result in a register, so it lists the value first, then the address. <code>0(t0)</code> means the address in <code>t0</code> plus 0. The number in front is an offset. It's there because you often want something a few bytes past a pointer, such as a field of a struct, and this way it costs no extra instruction. The value stored is <code>zero</code>, so we don't need to load a 0 first.</p>
+  <p>Your turn. The machine below has everything except the store. Type the <code>sb</code> line after the <code>la</code>, press <b>Step</b> until it has run, and watch the memory panel.</p>
+  <div class="rvsim" data-id="pre-one" data-show="regs,memory,output" data-uart data-mem="8192" data-check='{"mem":{"0x80001000":[3735928320]}}'>
+    <script type="text/plain">
+          la   t0, junk           # p = junk
+                                  # your store goes here
+
+      done:
+          j    done               # stop here
+
+          .data
+      junk:
+          .word 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef
+      junk_end:
+          .word 0xcafebabe        # somebody else's. Hands off
+    </script>
+  </div>
+  <p>The first word is now <code>deadbe00</code>. We cleared the byte at the lowest address, and the <em>last</em> two hex digits changed. That's because RISC-V stores the low byte of a number first in memory (little-endian), like the 6502.</p>
+
+  <h2 id="immediate">Adding a constant</h2>
+  <p>Next, <code>p++</code>:</p>
+  <script type="text/x-code" data-lang="asm">
+    addi t0, t0, 1          # p++
+  </script>
+  <p><code>addi</code> means “add immediate”. An <b>immediate</b> is a constant stored inside the instruction itself, so the CPU doesn't have to fetch it from memory. You can see it in the encoding. This line assembles to 0x00128293, and these are its 32 bits:</p>
+  <figure class="sketch">
+    <svg viewBox="0 0 640 176" role="img" aria-label="The bits of addi t0, t0, 1. Twelve bits hold the constant 1, five hold the source register, 5, three say which operation, five hold the destination register, 5, and seven say what kind of instruction it is.">
+      <g class="ink">
+        <path d="M14 66 C150 62 420 69 626 64 C629 80 625 98 628 112 C420 116 200 109 16 114 C12 98 18 82 14 66Z"/>
+        <path d="M240 65 C242 82 238 98 241 113 M336 66 C334 82 338 98 335 113 M396 66 C398 82 394 98 397 113 M492 65 C490 82 494 98 491 113"/>
+      </g>
+      <g>
+        <text class="small" x="127" y="96">000000000001</text><text class="small" x="288" y="96">00101</text><text class="small" x="366" y="96">000</text><text class="small" x="444" y="96">00101</text><text class="small" x="559" y="96">0010011</text>
+        <text class="small hot" x="127" y="46">the 1</text><text class="small hot" x="288" y="46">from t0</text><text class="small hot" x="444" y="46">into t0</text>
+        <text class="small dim" x="366" y="144">add</text><text class="small dim" x="559" y="144">“has an immediate”</text><text class="small dim" x="200" y="144">(t0 is really register 5)</text>
+      </g>
+    </svg>
+  </figure>
+  <p>This is all machine code is. Your emulators split numbers like this apart with shifts and masks, and the CPU does the same with wires. The drawing also shows a limit. The constant has only 12 bits, so it must be between −2048 and 2047. For bigger constants there's <code>li</code>, “load immediate”, which the assembler turns into two instructions when needed.</p>
+  <aside class="side">There's no <code>subi</code>. To subtract a constant, you add a negative one. That saves an instruction.</aside>
+  <p>The other arithmetic instructions look the same. <code>add</code>, <code>sub</code>, <code>and</code>, <code>or</code>, <code>xor</code> and <code>mul</code> take two registers. <code>sll</code> and <code>srl</code> shift left and right. Most have a version ending in <code>i</code> that takes a constant. The <a href="../shelf/isa.html">instruction page</a> lists them all.</p>
+
+  <h2 id="again">A loop with no end</h2>
+  <p>We can clear one byte and move to the next. To repeat that, put a label in front and jump back to it. <code>j</code> means “jump”. It's <code>goto</code>:</p>
+  <script type="text/x-code" data-lang="asm" data-dim="2">
+wipe:
+    sb   zero, 0(t0)        # *p = 0
+    addi t0, t0, 1          # p++
+    j    wipe
+  </script>
+  <p>Something is missing from this loop. Add the three new lines and press <b>Run</b> anyway.</p>
+  <div class="rvsim" data-id="pre-again" data-show="regs,memory,output" data-uart data-mem="8192">
+    <script type="text/plain">
+          la   t0, junk           # p = junk
+
+          sb   zero, 0(t0)        # *p = 0
+
+          .data
+      junk:
+          .word 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef
+      junk_end:
+          .word 0xcafebabe        # somebody else's. Hands off
+    </script>
+  </div>
+  <p>It stops with an error: a store to 0x80002000, where there's no memory. Our four words are zero. So is <code>cafebabe</code>, and so is everything after it up to the end of RAM. The machine allowed all of that. It only stopped when there was no more memory to write to. C would let you make the same mistake.</p>
+
+  <h2 id="stop">Stopping at the end</h2>
+  <p>We translated the body of the <code>while</code> and forgot the condition. Assembly has no <code>while</code> and no <code>if</code>. It has the <b>branch</b>: a jump that happens only if a comparison is true. So we flip the condition. Instead of “keep going while <code>p &lt; end</code>”, we write “if <code>p &gt;= end</code>, leave”.</p>
+  <script type="text/x-code" data-lang="asm" data-dim="1,4,7-9">
+    la   t0, junk           # p = junk
+    la   t1, junk_end       # end = junk_end
+
+wipe:
+    bgeu t0, t1, done       # p >= end? leave
+
+    sb   zero, 0(t0)        # *p = 0
+    addi t0, t0, 1          # p++
+    j    wipe
+
+done:
+    j    done               # stop here
+  </script>
+  <p><code>bgeu</code> means “branch if greater or equal, unsigned”. The <code>u</code> matters. A register is just 32 bits. Whether they mean a signed or an unsigned number depends on the instruction that reads them. On our board RAM starts at 0x80000000, which has its top bit set. Plain <code>bge</code> compares as signed, so it would treat a RAM address as a large negative number, lower than a device at 0x10000000. Addresses are never negative, so compare them with the unsigned version.</p>
+  <p>The other branches are <code>beq</code>, <code>bne</code>, <code>blt</code>, <code>bge</code> and <code>bltu</code>: equal, not equal, less than, and so on. Add the new lines:</p>
+  <div class="rvsim" data-id="pre-stop" data-show="regs,memory,output" data-uart data-mem="8192" data-check='{"mem":{"0x80001000":[0,0,0,0,3405691582]}}'>
+    <script type="text/plain">
+          la   t0, junk           # p = junk
+
+      wipe:
+          sb   zero, 0(t0)        # *p = 0
+          addi t0, t0, 1          # p++
+          j    wipe
+
+          .data
+      junk:
+          .word 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef
+      junk_end:
+          .word 0xcafebabe        # somebody else's. Hands off
+    </script>
+  </div>
+  <p>Four words of zeros, and <code>cafebabe</code> is unchanged. That's the whole C loop.</p>
+
+  <h2 id="words">Four bytes at a time</h2>
+  <p>Look at the step count next to the buttons: 69 for sixteen bytes. Each time round, the loop runs four instructions and clears one byte. A register holds four bytes, so we could clear four at once with <code>sw</code>, “store word”. Change two lines in the same program:</p>
+  <script type="text/x-code" data-lang="asm" data-note="replace 2 lines">
+    sw   zero, 0(t0)        # *p = 0, for a 32-bit p
+    addi t0, t0, 4          # p++
+  </script>
+  <p>Now it's 21 steps. Notice that <code>p++</code> became <code>+ 4</code>. In C, <code>p++</code> adds the size of what <code>p</code> points to. In assembly you add it yourself. Forgetting to is a common bug.</p>
+  <p>There's a condition: a word should be at an address divisible by 4 (aligned). If it isn't, some chips handle it, some are slow, and some raise an error. Ours is aligned, because <code>.word</code> data starts at such an address.</p>
+  <p>Loads work the other way: <code>lw t2, 0(t0)</code> loads a word, and <code>lbu</code> loads a byte. The <code>u</code> means unsigned again. A byte has to fill a 32-bit register. <code>lbu</code> fills the upper bits with zeros. <code>lb</code> fills them with copies of the byte's top bit, so a negative byte stays negative.</p>
+
+  <h2 id="pseudo">Pseudo-instructions</h2>
+  <p>In the machine, switch from Edit to <b>Listing</b> to see what our text assembled to. Some lines became something else. <code>la</code> is two instructions, because a 32-bit address doesn't fit in one. <code>j wipe</code> is really <code>jal zero, wipe</code>. <code>jal</code> jumps and saves the return address in a register. Here that register is <code>zero</code>, so the return address is thrown away.</p>
+  <p>These are <b>pseudo-instructions</b>: short names the assembler accepts for common patterns. <code>li</code>, <code>mv</code> (copy a register) and <code>ret</code> are others. Use them freely. Just know that a disassembler may show the real instructions instead.</p>
+
+  <h2 id="clang">What the compiler writes</h2>
+  <p>You'll read much more assembly than you write, and most of it comes from compilers. Here's clang's version of our loop, as a function with <code>p</code> in <code>a0</code> and <code>end</code> in <code>a1</code>:</p>
+  <script type="text/x-code" data-lang="asm" data-title="wipe, by clang -Os" data-note="directives cut">
+wipe:
+    bgeu a0, a1, .LBB0_2
+.LBB0_1:
+    addi a2, a0, 4
+    sw   zero, 0(a0)
+    mv   a0, a2
+    bltu a2, a1, .LBB0_1
+.LBB0_2:
+    ret
+  </script>
+  <p>The labels like <code>.LBB0_1</code> are names clang generated. Otherwise it's our loop, with one change. The <code>bgeu</code> at the top runs once, in case there's nothing to clear. After that the test is at the <em>bottom</em>: <code>bltu</code> jumps back to the start of the loop, so no separate <code>j</code> is needed. It does add an <code>mv</code> it didn't need.</p>
+  <p>That leaves <code>ret</code>, which returns to the caller. How it knows where to return to, and what goes wrong when it doesn't, is the next lesson.</p>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Change <code>addi t0, t0, 4</code> to <code>addi t0, t0, 12</code> and run. Then change <code>bgeu</code> to <code>beq</code>, “branch if equal”, and run again. Why does only one of them stop?</p>
+      <details class="answer"><summary>Answer</summary><p><code>t0</code> goes 0, 12, 24 bytes along, and the end is at 16. It never equals the end, so <code>beq</code> never branches and the loop runs off the end of memory. <code>bgeu</code> branches at 24, because 24 is past 16. If every step landed exactly on the end, both would work. <code>bgeu</code> is still the safer choice.</p></details></li>
+    <li><p>Put the test at the bottom, as clang did, without its extra <code>mv</code>. How many steps does it take now?</p>
+      <details class="answer"><summary>Answer</summary><p>Keep the <code>bgeu</code>, but above the <code>wipe:</code> label, and replace <code>j wipe</code> with <code>bltu t0, t1, wipe</code>. Three instructions a trip in place of four: 17 steps.</p></details></li>
+    <li><p>What does this do, if <code>a0</code> is the address of some text that ends in a zero byte?</p>
+      <script type="text/x-code" data-lang="asm">
+    mv   t0, a0
+again:
+    lbu  t1, 0(t0)
+    addi t0, t0, 1
+    bnez t1, again
+    sub  a0, t0, a0
+    addi a0, a0, -1
+      </script>
+      <details class="answer"><summary>Answer</summary><p>It's <code>strlen</code>. It walks to the zero byte, then subtracts the start address from where it stopped. At that point it's one byte past the zero, so the last line subtracts 1. The text's address was in <code>a0</code> at the start, and the length is in <code>a0</code> at the end.</p></details></li>
+  </ol>
+
+  <section class="design-note">
+    <h2 id="design-note">Design note: a register that is always zero</h2>
+    <p>Registers are the most valuable storage in a computer, and RISC-V uses one of its 32 for a constant. That looks wasteful. But look at what it gave us. Storing zero needed no setup. A plain jump needed no instruction of its own: it's <code>jal</code> with the return address written to <code>zero</code>. Copying a register is <code>addi</code> with 0. Loading a small constant is <code>addi</code> from <code>zero</code>. Negating is <code>sub</code> from <code>zero</code>.</p>
+    <p>Other processors have separate instructions for most of these. Each one takes space in the encoding and circuits in the chip. RISC-V's designers kept asking whether a new instruction could be a special case of an existing one. With a register that's always 0, the answer is often yes. Pseudo-instructions keep the assembly easy to write anyway. I think it's the best trade-off in the whole design.</p>
+  </section>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+<script src="../assets/rvsim.js"></script>
+</body>
+</html>

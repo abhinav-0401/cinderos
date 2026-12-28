@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Any number of arguments · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch3-varargs">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 3 · Lesson 3</p>
+  <h1>Any number of arguments</h1>
+  <p class="lede"><code>kprintf</code> takes a format string and then any number of arguments. We write its main loop with <code>%c</code>, <code>%s</code> and <code>%%</code>, and look at the assembly to see how a C function can find arguments when it doesn't know how many there are.</p>
+  <p class="minutes">About 35 minutes.</p>
+
+  <p><code>printf</code>'s idea, from 1970s Unix, is a format string that describes the arguments after it. <code>kprintf("%s=%c", name, ch)</code> says: a string, an equals sign, a character. The function walks along the format and takes the next argument each time it meets a <code>%</code>. Numbers come in the next lesson. This one is about the walking.</p>
+
+  <h2 id="loop">The main loop</h2>
+  <p>The header first. Create <code>os/kprintf.h</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.h" data-note="create new file" data-weave="new">
+#ifndef KPRINTF_H
+#define KPRINTF_H
+
+void kprintf(const char *fmt, ...);
+
+#endif
+  </script>
+  <p>The <code>...</code> means “any number of further arguments, of any type”. Now <code>os/kprintf.c</code>. It copies the format to the UART, byte by byte, until it meets a <code>%</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="create new file" data-weave="new">
+/* kprintf.c: formatted output, from nothing but uart_putc. */
+#include <stdarg.h>
+#include <stddef.h>   /* NULL */
+#include "kprintf.h"
+#include "uart.h"
+
+void kprintf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+
+    for (const char *p = fmt; *p != '\0'; p++) {
+        if (*p != '%') {
+            uart_putc(*p);
+            continue;
+        }
+        const char *start = p;         /* the '%', for unknown conversions */
+        p++;
+
+        switch (*p) {
+        case '%':
+            uart_putc('%');
+            break;
+        default:
+            /* an unknown conversion: print it as it is, so the mistake shows */
+            while (start <= p)
+                uart_putc(*start++);
+            break;
+        }
+    }
+
+    va_end(ap);
+}
+  </script>
+  <p>After a <code>%</code>, <code>p</code> moves on to the letter, and the <code>switch</code> decides what to do with it. <code>%%</code> prints one <code>%</code>. Any letter we don't know is printed as it was written, <code>%</code> included. A typo like <code>%q</code> then shows up in the output, instead of vanishing. <code>start</code> remembers where the <code>%</code> was, for that.</p>
+  <p><code>va_list</code>, <code>va_start</code> and <code>va_end</code> come from <code>stdarg.h</code>. <code>ap</code> is our place among the extra arguments. <code>va_start(ap, fmt)</code> puts it just after <code>fmt</code>, the last named one. We'll see what that means in the machine shortly.</p>
+  <p>Let <code>kmain</code> use it for the banner:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-note="add 1 line, replace 1" data-weave="in" data-cut="1" data-dim="1,3,5,6,8,9">
+/* kmain.c: the kernel's C code starts here. */
+#include "kprintf.h"
+#include "uart.h"
+
+void kmain(void)
+{
+    kprintf("CinderOS booted. Type and I will echo.\n");
+
+    for (;;) {
+  </script>
+  <p><code>make run</code> prints the banner as before. Plain text goes through the loop unchanged.</p>
+
+  <h2 id="c">%c, and how a char arrives</h2>
+  <p>Now the first conversion. <code>va_arg(ap, type)</code> takes the next argument as that type and moves <code>ap</code> past it. For <code>%c</code> the obvious type is <code>char</code>. Add a case before <code>case '%'</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="in the switch, add 3 lines" data-weave="in" data-dim="1,5">
+        switch (*p) {
+        case 'c':
+            uart_putc(va_arg(ap, char));
+            break;
+        case '%':
+  </script>
+  <p>Run <code>make</code>:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+kprintf.c:22:34: warning: second argument to 'va_arg' is of promotable type 'char'; this va_arg has undefined behavior because arguments will be promoted to 'int' [-Wvarargs]
+   22 |             uart_putc(va_arg(ap, char));
+      |                                  ^~~~
+1 warning generated.
+  </script>
+  <p>Clang is right. In the <code>...</code> part of a call, C widens every type smaller than <code>int</code> to <code>int</code> before passing it. These are the <b>default argument promotions</b>, and they date from C before prototypes. So a <code>char</code> never arrives as a <code>char</code>. It arrives as a whole <code>int</code>, and we must take it as one:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="replace 1 line" data-weave="in" data-cut="1" data-dim="1,3">
+        case 'c':
+            uart_putc((char)va_arg(ap, int));   /* a char arrives as an int */
+            break;
+  </script>
+
+  <h2 id="s">%s</h2>
+  <p>A string arrives as a pointer. A <code>NULL</code> pointer would make us read address 0, so we print <code>(null)</code> instead, as most C libraries do:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="after case 'c', add 8 lines" data-weave="in" data-dim="1,10">
+            break;
+        case 's': {
+            const char *s = va_arg(ap, const char *);
+            if (s == NULL)
+                s = "(null)";
+            while (*s != '\0')
+                uart_putc(*s++);
+            break;
+        }
+        case '%':
+  </script>
+  <p>The braces give the case its own scope, so it can declare <code>s</code>.</p>
+
+  <h2 id="registers">Where the arguments are</h2>
+  <p>Here's the puzzle. Chapter 1's calling convention passes the first eight arguments in <code>a0</code> to <code>a7</code>, and the rest on the stack. For <code>kprintf("%s=%c", name, ch)</code>, the caller puts the format in <code>a0</code>, <code>name</code> in <code>a1</code> and <code>ch</code> in <code>a2</code>. It does nothing special because the function is variadic. But <code>kprintf</code> doesn't know until it reads the format whether <code>a2</code> holds anything. C code can't loop over registers. So how does <code>va_arg</code> fetch “the next one”? <code>make dump</code> shows the start of <code>kprintf</code>:</p>
+  <script type="text/x-code" data-lang="dis" data-tag="make dump" data-note="the start of kprintf, and the va_arg for %s" data-hl="11-17">
+80000138 <kprintf>:
+80000138: fc010113     	addi	sp, sp, -0x40
+8000013c: 00112e23     	sw	ra, 0x1c(sp)
+80000140: 00812c23     	sw	s0, 0x18(sp)
+80000144: 00912a23     	sw	s1, 0x14(sp)
+80000148: 01212823     	sw	s2, 0x10(sp)
+8000014c: 01312623     	sw	s3, 0xc(sp)
+80000150: 01412423     	sw	s4, 0x8(sp)
+80000154: 01512223     	sw	s5, 0x4(sp)
+80000158: 00050413     	mv	s0, a0
+8000015c: 02f12a23     	sw	a5, 0x34(sp)
+80000160: 03012c23     	sw	a6, 0x38(sp)
+80000164: 03112e23     	sw	a7, 0x3c(sp)
+80000168: 02b12223     	sw	a1, 0x24(sp)
+8000016c: 02c12423     	sw	a2, 0x28(sp)
+80000170: 02d12623     	sw	a3, 0x2c(sp)
+80000174: 02e12823     	sw	a4, 0x30(sp)
+80000178: 02410513     	addi	a0, sp, 0x24
+...
+80000188: 00a12023     	sw	a0, 0x0(sp)
+...
+800001c4: 00012503     	lw	a0, 0x0(sp)
+800001c8: 00450593     	addi	a1, a0, 0x4
+800001cc: 00b12023     	sw	a1, 0x0(sp)
+800001d0: 00052503     	lw	a0, 0x0(a0)
+  </script>
+  <p>The highlighted stores save all seven possible argument registers, <code>a1</code> to <code>a7</code>, into the function's own frame, at <code>0x24(sp)</code> to <code>0x3c(sp)</code>. They are seven words in a row, <code>a1</code> lowest. Then <code>ap</code> is set to the address where <code>a1</code> went, and kept at <code>0(sp)</code>.</p>
+  <p>Look where the row ends. The frame is 0x40 bytes, so the word after <code>a7</code>'s is the caller's <code>sp</code>. And the convention puts a ninth argument at the caller's <code>0(sp)</code>. So the saved registers sit directly below any arguments passed on the stack. Together they form one array in memory, however each argument arrived.</p>
+  <figure class="sketch">
+    <svg viewBox="0 0 640 220" role="img" aria-label="kprintf's frame. Below the caller's stack arguments, kprintf has stored a1 to a7 in a row. Together they make one array. ap points at the first, and each va_arg moves it on by 4.">
+      <g class="ink">
+        <path d="M70 70 C200 67 380 73 570 69 C572 90 568 110 571 126 C380 129 200 123 71 127 C67 110 73 90 70 70Z"/>
+        <path d="M130 69 C129 90 131 110 130 127 M190 69 C189 90 191 110 190 127 M250 69 C249 90 251 110 250 127 M310 69 C309 90 311 110 310 127 M370 69 C369 90 371 110 370 127 M430 69 C429 90 431 110 430 127 M490 69 C489 90 491 110 490 127"/>
+        <path d="M100 175 C100 160 101 148 100 136 M92 145 C95 141 97 138 100 135 C103 138 105 141 108 145"/>
+        <path d="M60 150 C120 196 420 200 520 150 M510 152 C514 151 517 150 521 149 C520 153 519 156 518 160" class="faint"/>
+      </g>
+      <g>
+        <text class="small" x="100" y="103">a1</text><text class="small" x="160" y="103">a2</text><text class="small" x="220" y="103">a3</text><text class="small" x="280" y="103">a4</text><text class="small" x="340" y="103">a5</text><text class="small" x="400" y="103">a6</text><text class="small" x="460" y="103">a7</text>
+        <text class="small hot" x="530" y="103">9th…</text>
+        <text class="small" x="280" y="52">saved by kprintf's prologue</text><text class="small hot" x="530" y="52">caller's stack</text>
+        <text class="small" x="100" y="194">ap</text><text class="small dim" x="300" y="212">each va_arg: load, then move on 4 bytes</text>
+      </g>
+    </svg>
+  </figure>
+  <p>After that, <code>va_arg</code> is easy. Each one loads the word at <code>ap</code> and moves <code>ap</code> on by 4. On RV32, <code>va_list</code> is just a pointer. In the dump, <code>%s</code>'s <code>va_arg</code> is the last four lines: load <code>ap</code> from <code>0(sp)</code>, add 4, store that back, and load the argument through the old value. A variadic function is a function walking an array that its own prologue built.</p>
+  <aside class="side">A 64-bit argument takes two registers, and starts in an even-numbered one, skipping a register if it must. Saved, it then lands on an 8-byte boundary. We won't print 64-bit numbers until a later chapter needs them.</aside>
+  <p>Nothing checks that the arguments match the format. <code>kprintf("%s", 42)</code> compiles without a word, and <code>va_arg</code> would use 42 as an address. Chapter 4's trap handler will at least report that crash.</p>
+
+  <section class="task" data-id="ch3-varargs-task" data-check="ch3-varargs">
+    <h3>Check it</h3>
+    <p>The test calls <code>kprintf</code> with <code>%c</code>, <code>%s</code>, <code>%%</code> and <code>%q</code>. Two of its lines pass nine and ten arguments, so some of them arrive on the stack:</p>
+    <div class="cmd"><span>python3 check.py ch3-varargs</span></div>
+    <details class="solution"><summary>The new files and kmain.c, for comparison</summary>
+<!--FILES ch3-varargs: kprintf.h kprintf.c kmain.c-->
+      <script type="text/x-code" data-lang="c" data-title="os/kprintf.h" data-src="ch3-varargs/kprintf.h">
+#ifndef KPRINTF_H
+#define KPRINTF_H
+
+void kprintf(const char *fmt, ...);
+
+#endif
+      </script>
+      <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-src="ch3-varargs/kprintf.c">
+/* kprintf.c: formatted output, from nothing but uart_putc. */
+#include <stdarg.h>
+#include <stddef.h>   /* NULL */
+#include "kprintf.h"
+#include "uart.h"
+
+void kprintf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+
+    for (const char *p = fmt; *p != '\0'; p++) {
+        if (*p != '%') {
+            uart_putc(*p);
+            continue;
+        }
+        const char *start = p;         /* the '%', for unknown conversions */
+        p++;
+
+        switch (*p) {
+        case 'c':
+            uart_putc((char)va_arg(ap, int));   /* a char arrives as an int */
+            break;
+        case 's': {
+            const char *s = va_arg(ap, const char *);
+            if (s == NULL)
+                s = "(null)";
+            while (*s != '\0')
+                uart_putc(*s++);
+            break;
+        }
+        case '%':
+            uart_putc('%');
+            break;
+        default:
+            /* an unknown conversion: print it as it is, so the mistake shows */
+            while (start <= p)
+                uart_putc(*start++);
+            break;
+        }
+    }
+
+    va_end(ap);
+}
+      </script>
+      <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-src="ch3-varargs/kmain.c">
+/* kmain.c: the kernel's C code starts here. */
+#include "kprintf.h"
+#include "uart.h"
+
+void kmain(void)
+{
+    kprintf("CinderOS booted. Type and I will echo.\n");
+
+    for (;;) {
+        int c = uart_getc();
+        if (c < 0)
+            continue;               /* nothing typed yet: ask again */
+        if (c == '\r')
+            uart_putc('\n');        /* Return sends '\r': start a new line */
+        else
+            uart_putc((char)c);
+    }
+}
+      </script>
+<!--/FILES-->
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Line 11 of the test passes ten <code>char</code>s after the format. How many arrive in registers, and how many on the stack?</p>
+      <details class="answer"><summary>Answer</summary><p>Seven in <code>a1</code> to <code>a7</code>, since the format takes <code>a0</code>. The last three go on the stack, each in its own 4-byte word, because each was promoted to <code>int</code>. The prologue's seven stores sit just below them, so <code>va_arg</code> walks from <code>a1</code>'s word straight on to the stack words.</p></details></li>
+    <li><p>What does <code>kprintf("50%")</code> do with our loop? Look at what happens after <code>p++</code> when the <code>%</code> is the last character.</p>
+      <details class="answer"><summary>Answer</summary><p><code>p</code> moves onto the zero byte at the end, and the <code>default</code> case prints <code>%</code> and that zero byte. Then the <code>for</code> loop's <code>p++</code> steps past the end of the string, and the loop goes on printing whatever bytes follow in memory. Lesson 3.5 adds a case for it.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

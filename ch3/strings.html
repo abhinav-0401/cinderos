@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The other string functions · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch3-strings">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 3 · Lesson 2</p>
+  <h1>The other string functions</h1>
+  <p class="lede">Three more functions for <code>kstring.c</code>: <code>memmove</code>, <code>memcmp</code> and <code>strlen</code>. The interesting one is <code>memmove</code>, which exists because a copy can overwrite its own source.</p>
+  <p class="minutes">About 30 minutes.</p>
+
+  <p>Clang may call <code>memmove</code> and <code>memcmp</code> as well as the two from last lesson, and the kernel will want <code>strlen</code> as soon as it handles names. Declare all three:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kstring.h" data-note="add 3 lines" data-weave="in" data-dim="1,6">
+void  *memcpy(void *dst, const void *src, size_t n);
+void  *memmove(void *dst, const void *src, size_t n);
+int    memcmp(const void *a, const void *b, size_t n);
+size_t strlen(const char *s);
+
+#endif
+  </script>
+
+  <h2 id="memmove">memmove, the simple way</h2>
+  <p><code>memmove</code> has the same arguments as <code>memcpy</code> and does the same job. The difference is that the two areas may overlap. That happens when you move data within one buffer: shifting the rest of a line to insert a character, or closing a gap in an array. Let's start with the simplest thing that might work, and let <code>memcpy</code> do it. Add this at the end of <code>kstring.c</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kstring.c" data-note="add at the end" data-weave="append">
+void *memmove(void *dst, const void *src, size_t n)
+{
+    return memcpy(dst, src, n);
+}
+  </script>
+  <p>We'll test it in a moment. First the other two, so the check can run.</p>
+
+  <h2 id="memcmp">memcmp</h2>
+  <p><code>memcmp(a, b, n)</code> compares the first <code>n</code> bytes of two areas. It returns a negative number if <code>a</code> is smaller at the first byte that differs, a positive number if it's bigger, and 0 if all <code>n</code> bytes are equal:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kstring.c" data-note="add at the end" data-weave="append">
+int memcmp(const void *a, const void *b, size_t n)
+{
+    const unsigned char *p = a;
+    const unsigned char *q = b;
+    while (n > 0) {
+        if (*p != *q)
+            return *p - *q;   /* as unsigned bytes, as the C standard says */
+        p++;
+        q++;
+        n--;
+    }
+    return 0;
+}
+  </script>
+  <p>The <code>unsigned</code> matters here. As a <code>signed char</code>, the byte 0x80 would be -128 and would come out smaller than 0x01. The standard says bytes compare as unsigned, so 0x80 is bigger. <code>*p - *q</code> can't overflow: both bytes become <code>int</code>s from 0 to 255 before the subtraction.</p>
+
+  <h2 id="strlen">strlen</h2>
+  <p>The number of bytes before the zero that ends a string:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kstring.c" data-note="add at the end" data-weave="append">
+size_t strlen(const char *s)
+{
+    size_t n = 0;
+    while (s[n] != '\0')
+        n++;
+    return n;
+}
+  </script>
+  <p>If you did the strlen exercise on the assembly shelf page, this is the same loop.</p>
+
+  <h2 id="overlap">When the areas overlap</h2>
+  <p>Now run the check for this lesson. Like the last one, it replaces <code>kmain.c</code> with a test:</p>
+  <div class="cmd"><span>python3 check.py ch3-strings</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="the part that matters">
+  ✓ line  8: 07 memcpy of 0 bytes: 012345....\r\n
+  ✗ line  9:
+      expected: 08 memmove up:   ababcdef\r\n
+      got:      08 memmove up:   abababab\r\n
+      first difference at byte 22 of the line
+  </script>
+  <p>Line 08 is <code>memmove(m1 + 2, m1, 6)</code> on the string <code>"abcdefgh"</code>: move six bytes two places to the right. The result should be <code>ababcdef</code>. We got <code>abababab</code>.</p>
+  <figure class="sketch">
+    <svg viewBox="0 0 640 200" role="img" aria-label="The bytes a b c d e f g h. Copying forwards, the first step writes a where c was, the second writes b where d was, and the third step reads the a that was just written, so the pattern a b repeats.">
+      <g class="ink">
+        <path d="M80 60 C200 57 400 63 560 59 C562 75 558 90 561 104 C400 107 200 101 81 105 C77 90 83 75 80 60Z"/>
+        <path d="M140 59 C139 75 141 90 140 105 M200 59 C199 75 201 90 200 105 M260 59 C259 75 261 90 260 105 M320 59 C319 75 321 90 320 105 M380 59 C379 75 381 90 380 105 M440 59 C439 75 441 90 440 105 M500 59 C499 75 501 90 500 105"/>
+        <path d="M110 112 C140 150 200 150 228 114 M220 120 C223 118 226 116 229 113 C229 117 229 121 229 125"/>
+        <path d="M170 112 C200 160 260 160 288 114 M280 120 C283 118 286 116 289 113 C289 117 289 121 289 125"/>
+        <path d="M230 112 C260 168 320 168 348 114 M340 120 C343 118 346 116 349 113 C349 117 349 121 349 125"/>
+      </g>
+      <g>
+        <text x="110" y="89">a</text><text x="170" y="89">b</text><text class="hot" x="230" y="89">c</text><text x="290" y="89">d</text><text x="350" y="89">e</text><text x="410" y="89">f</text><text x="470" y="89">g</text><text x="530" y="89">h</text>
+        <text class="small" x="170" y="160">1</text><text class="small" x="230" y="168">2</text><text class="small hot" x="290" y="190">3: reads the a from step 1</text>
+        <text class="small" x="320" y="40">copying forwards, destination 2 to the right</text>
+      </g>
+    </svg>
+  </figure>
+  <p>Follow the copy forwards. Step 1 copies <code>a</code> into the third byte, where <code>c</code> was. Step 2 copies <code>b</code> over <code>d</code>. Step 3 should copy <code>c</code>, but <code>c</code> was overwritten in step 1. It copies <code>a</code> again. Each byte is read after it has already been replaced.</p>
+  <p>Copying backwards avoids that. Start with the last byte: <code>f</code> goes where <code>h</code> was, then <code>e</code> over <code>g</code>, and so on. Each source byte is read before anything writes over it. When the destination is to the left of the source, it's the other way round: forwards is safe, and backwards would go wrong. So <code>memmove</code> picks the direction by comparing the pointers. Replace its body:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kstring.c" data-note="in memmove, replace 1 line" data-weave="in" data-cut="1" data-dim="1,2,21">
+void *memmove(void *dst, const void *src, size_t n)
+{
+    unsigned char *d = dst;
+    const unsigned char *s = src;
+    if (d < s) {
+        /* going left: copy forwards */
+        while (n > 0) {
+            *d++ = *s++;
+            n--;
+        }
+    } else if (d > s) {
+        /* going right: copy backwards, from the last byte */
+        d += n;
+        s += n;
+        while (n > 0) {
+            *--d = *--s;
+            n--;
+        }
+    }
+    return dst;
+}
+  </script>
+  <p>In the backwards loop, the pointers start just past the end, and <code>*--d</code> steps back before each store. When <code>d</code> equals <code>s</code> there's nothing to do.</p>
+  <aside class="side">Standard C only defines <code>&lt;</code> between pointers into the same object. A kernel has one flat address space, where it does what you'd expect, and every real kernel's <code>memmove</code> relies on that.</aside>
+  <p>Why keep <code>memcpy</code> at all, if <code>memmove</code> always works? Because <code>memcpy</code> may assume no overlap, and a fast version can use that freedom. Ours doesn't yet, but callers already choose between them.</p>
+
+  <section class="task" data-id="ch3-strings-task" data-check="ch3-strings">
+    <h3>Check it</h3>
+    <p>Run the check again. All thirteen lines should match:</p>
+    <div class="cmd"><span>python3 check.py ch3-strings</span></div>
+    <details class="solution"><summary>Both files, for comparison</summary>
+<!--FILES ch3-strings: kstring.h kstring.c-->
+      <script type="text/x-code" data-lang="c" data-title="os/kstring.h" data-src="ch3-strings/kstring.h">
+#ifndef KSTRING_H
+#define KSTRING_H
+
+#include <stddef.h>   /* size_t */
+
+void  *memset(void *dst, int c, size_t n);
+void  *memcpy(void *dst, const void *src, size_t n);
+void  *memmove(void *dst, const void *src, size_t n);
+int    memcmp(const void *a, const void *b, size_t n);
+size_t strlen(const char *s);
+
+#endif
+      </script>
+      <script type="text/x-code" data-lang="c" data-title="os/kstring.c" data-src="ch3-strings/kstring.c">
+/* kstring.c: the memory and string functions that C code expects to exist. */
+#include "kstring.h"
+
+void *memset(void *dst, int c, size_t n)
+{
+    unsigned char *d = dst;
+    while (n > 0) {
+        *d++ = (unsigned char)c;
+        n--;
+    }
+    return dst;
+}
+
+void *memcpy(void *dst, const void *src, size_t n)
+{
+    unsigned char *d = dst;
+    const unsigned char *s = src;
+    while (n > 0) {
+        *d++ = *s++;
+        n--;
+    }
+    return dst;
+}
+
+void *memmove(void *dst, const void *src, size_t n)
+{
+    unsigned char *d = dst;
+    const unsigned char *s = src;
+    if (d < s) {
+        /* going left: copy forwards */
+        while (n > 0) {
+            *d++ = *s++;
+            n--;
+        }
+    } else if (d > s) {
+        /* going right: copy backwards, from the last byte */
+        d += n;
+        s += n;
+        while (n > 0) {
+            *--d = *--s;
+            n--;
+        }
+    }
+    return dst;
+}
+
+int memcmp(const void *a, const void *b, size_t n)
+{
+    const unsigned char *p = a;
+    const unsigned char *q = b;
+    while (n > 0) {
+        if (*p != *q)
+            return *p - *q;   /* as unsigned bytes, as the C standard says */
+        p++;
+        q++;
+        n--;
+    }
+    return 0;
+}
+
+size_t strlen(const char *s)
+{
+    size_t n = 0;
+    while (s[n] != '\0')
+        n++;
+    return n;
+}
+      </script>
+<!--/FILES-->
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Line 09 of the test moves bytes to the left: <code>memmove(m2, m2 + 2, 6)</code>. It passed even with the first, forwards-only <code>memmove</code>. Why does the bug only show when moving right?</p>
+      <details class="answer"><summary>Answer</summary><p>Moving left, the destination is behind the source. Copying forwards, each write lands on a byte that has already been read, so nothing is lost. A bug like this hides until someone moves data the other way, which is why the test has both lines.</p></details></li>
+    <li><p><code>memcmp</code> returns <code>*p - *q</code>, and the test only looks at the sign. What does <code>memcmp("abc", "abd", 3)</code> actually return?</p>
+      <details class="answer"><summary>Answer</summary><p>-1: <code>'c'</code> is 99 and <code>'d'</code> is 100. Other libraries return other negative numbers, so code should only ever test whether the result is below, equal to or above 0.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

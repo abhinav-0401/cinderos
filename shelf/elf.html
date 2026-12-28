@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ELF files · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="shelf-elf">
+<div class="layout">
+<main class="lesson">
+  <p class="eyebrow">The shelf</p>
+  <h1>ELF files</h1>
+  <p class="lede">What's inside <code>kernel.elf</code> and every <code>.o</code> file: a header, sections for the linker, segments for the loader, symbols and relocations. All the listings are from Chapter 2's first kernel (<code>boot.S</code> and the <code>OK</code> <code>kmain</code>) and its <code>where.c</code> experiment.</p>
+
+  <h2 id="why">Why a file format at all</h2>
+  <p>A raw binary (just the bytes of the program) is enough for a ROM: you burn it at a known address. But a compiler produces pieces (code, constants, variables, zero-filled areas) that a linker must combine, and a loader must know where each piece goes and which addresses inside the code need fixing up. <b>ELF</b>, the Executable and Linkable Format, came from AT&amp;T's Unix System V in the late 1980s, replacing the older <code>a.out</code> and COFF formats, and is now used by Linux, the BSDs and nearly every embedded toolchain. macOS uses a different format, Mach-O, which is one reason Apple's linker can't link our kernel. The same ELF format serves both <b>object files</b> (<code>.o</code>, input to the linker) and <b>executables</b> (output).</p>
+
+  <h2 id="header">The header</h2>
+  <p>The first 52 bytes (on 32-bit) say what the file is and where everything else is. <code>$LLVM/llvm-readelf -h kernel.elf</code>:</p>
+  <script type="text/x-code" data-lang="out" data-tag="llvm-readelf -h">
+    ELF Header:
+      Magic:   7f 45 4c 46 01 01 01 00 00 00 00 00 00 00 00 00
+      Class:                             ELF32
+      Data:                              2's complement, little endian
+      Version:                           1 (current)
+      OS/ABI:                            UNIX - System V
+      ABI Version:                       0
+      Type:                              EXEC (Executable file)
+      Machine:                           RISC-V
+      Version:                           0x1
+      Entry point address:               0x80000000
+      Start of program headers:          52 (bytes into file)
+      Start of section headers:          6032 (bytes into file)
+      Flags:                             0x0
+      Size of this header:               52 (bytes)
+      Size of program headers:           32 (bytes)
+      Number of program headers:         3
+      Size of section headers:           40 (bytes)
+      Number of section headers:         17
+      Section header string table index: 15
+  </script>
+  <ul>
+    <li>The <b>magic</b> bytes <code>7f 45 4c 46</code> are <code>0x7f</code> then "ELF". Then 01 (32-bit), 01 (little-endian), 01 (version).</li>
+    <li><b>Type</b> <code>EXEC</code>: a linked executable. An object file says <code>REL</code> (relocatable).</li>
+    <li><b>Entry point</b>: from <code>ENTRY(_start)</code>. QEMU's reset ROM ignores it with <code>-bios none</code> (Chapter 0), but it's still correct.</li>
+    <li>The header then points to two tables: <b>program headers</b> right after it, at byte 52, and <b>section headers</b> at the end of the file.</li>
+  </ul>
+
+  <h2 id="sections">Sections: the linker's view</h2>
+  <p>A <b>section</b> is a named, contiguous block of bytes with a type and flags. Compilers put each kind of thing in its own section; the linker script gathers input sections into output sections. <code>llvm-readelf -S kernel.elf</code> (some debug sections left out):</p>
+  <script type="text/x-code" data-lang="out" data-tag="llvm-readelf -S">
+      [Nr] Name              Type            Address  Off    Size   ES Flg Lk Inf Al
+      [ 0]                   NULL            00000000 000000 000000 00      0   0  0
+      [ 1] .text             PROGBITS        80000000 001000 000064 00  AX  0   0  4
+      [ 2] .bss              NOBITS          80000064 001064 000000 00  WA  0   0  4
+      [ 3] .riscv.attributes RISCV_ATTRIBUTES 00000000 001064 00004b 00      0   0  1
+      [ 4] .debug_info       PROGBITS        00000000 0010af 00011a 00      0   0  1
+      …
+      [12] .comment          PROGBITS        00000000 00142b 00003b 01  MS  0   0  1
+      [13] .debug_frame      PROGBITS        00000000 001468 000024 00      0   0  4
+      [14] .symtab           SYMTAB          00000000 00148c 0001c0 10     16  23  4
+      [15] .shstrtab         STRTAB          00000000 00164c 0000bd 00      0   0  1
+      [16] .strtab           STRTAB          00000000 001709 000085 00      0   0  1
+  </script>
+  <div class="table-wrap"><table>
+    <tr><th>Column</th><th>Meaning</th></tr>
+    <tr><td>Type</td><td><code>PROGBITS</code>: bytes stored in the file. <code>NOBITS</code>: occupies memory but not the file (<code>.bss</code>). <code>SYMTAB</code>, <code>STRTAB</code>, <code>RELA</code>: tables for the linker.</td></tr>
+    <tr><td>Address</td><td>Where the section will be in memory. 0 for sections never loaded, and for everything in a <code>.o</code> (not decided yet).</td></tr>
+    <tr><td>Off, Size</td><td>Where its bytes are in the file, and how many (hex).</td></tr>
+    <tr><td>Flg</td><td><code>A</code> allocated (occupies memory when the program runs), <code>W</code> writable, <code>X</code> executable, <code>M</code>/<code>S</code> mergeable strings. No <code>A</code>: never loaded.</td></tr>
+    <tr><td>Al</td><td>Alignment.</td></tr>
+  </table></div>
+  <h3 id="common-sections">The sections you'll meet</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Section</th><th>Holds</th></tr>
+    <tr><td><code>.text</code> (and <code>.text.*</code>)</td><td>Code. Flags AX.</td></tr>
+    <tr><td><code>.rodata</code> (and <code>.rodata.str1.1</code> etc.)</td><td>Constants and string literals. Flag A only: read-only.</td></tr>
+    <tr><td><code>.data</code></td><td>Writable variables with a non-zero starting value. WA.</td></tr>
+    <tr><td><code>.bss</code></td><td>Writable variables that start at zero. WA, <code>NOBITS</code>: the kernel must zero it (Chapter 2).</td></tr>
+    <tr><td><code>.rela.text</code></td><td>Relocations for <code>.text</code> (object files only).</td></tr>
+    <tr><td><code>.symtab</code>, <code>.strtab</code>, <code>.shstrtab</code></td><td>Symbol table; the symbol names; the section names.</td></tr>
+    <tr><td><code>.debug_*</code></td><td>Debug information from <code>-g</code>: line numbers, types, variable locations.</td></tr>
+    <tr><td><code>.riscv.attributes</code></td><td>The ISA string and stack alignment the code was built for.</td></tr>
+    <tr><td><code>.comment</code></td><td>The compiler's version string.</td></tr>
+  </table></div>
+  <p><a href="../ch2/sections.html">Lesson 2.2</a> moves one variable from <code>.bss</code> to <code>.data</code> by giving it a starting value, and reads the result with <code>llvm-readelf</code>.</p>
+
+  <h2 id="segments">Segments: the loader's view</h2>
+  <p>A loader doesn't care about names; it needs "copy these bytes from the file to this address, with these permissions". That's a <b>program header</b>, describing a <b>segment</b>. <code>llvm-readelf -l kernel.elf</code>:</p>
+  <script type="text/x-code" data-lang="out" data-tag="llvm-readelf -l">
+    Program Headers:
+      Type           Offset   VirtAddr   PhysAddr   FileSiz MemSiz  Flg Align
+      LOAD           0x001000 0x80000000 0x80000000 0x00064 0x00064 R E 0x1000
+      GNU_STACK      0x000000 0x00000000 0x00000000 0x00000 0x00000 RW  0x0
+      ATTRIBUTES     0x001064 0x00000000 0x00000000 0x0004b 0x0004b R   0x1
+
+     Section to Segment mapping:
+      Segment Sections...
+       00     .text
+       01
+       02     .riscv.attributes
+       None   .bss .debug_info .debug_abbrev .debug_aranges .debug_line .debug_line_str .debug_str_offsets .debug_str .debug_addr .comment .debug_frame .symtab .shstrtab .strtab
+  </script>
+  <ul>
+    <li><b>LOAD</b> is the only type QEMU acts on: copy <code>FileSiz</code> bytes from <code>Offset</code> to <code>PhysAddr</code>. If <code>MemSiz</code> is bigger than <code>FileSiz</code>, the rest is <code>.bss</code>; on Linux the loader zeroes it, on our bare board nobody does. Here the empty <code>.bss</code> ends up in no segment at all ("None"), which is fine.</li>
+    <li><b>GNU_STACK</b> tells Linux whether the stack may be executable. Meaningless for us.</li>
+    <li><b>ATTRIBUTES</b> points at <code>.riscv.attributes</code>.</li>
+    <li><code>VirtAddr</code> and <code>PhysAddr</code> are equal because we don't use virtual memory yet; Chapter 8 is where they could differ.</li>
+  </ul>
+  <p>The finished Chapter 2 kernel (with the UART driver) has a <code>.rodata</code> section for its banner string, and the linker gives it a LOAD segment of its own: <code>.text</code> at 0x80000000 with flags <code>R E</code>, then <code>.rodata</code> at 0x80000218 with flags <code>R</code> only. Each permission combination gets its own segment, so a <code>.data</code> section would get a third, <code>RW</code>. Chapter 0's <code>-Ttext</code> build had an extra LOAD segment at 0x10000 holding just the ELF headers, which QEMU loaded harmlessly into empty address space; the linker script build doesn't.</p>
+
+  <h2 id="symbols">Symbols</h2>
+  <p>A <b>symbol</b> is a name for an address (or, in a <code>.o</code>, an offset within a section). <code>llvm-readelf -s kernel.elf</code>, the interesting rows:</p>
+  <script type="text/x-code" data-lang="out" data-tag="llvm-readelf -s">
+       Num:    Value  Size Type    Bind   Vis       Ndx Name
+         1: 80000000     0 NOTYPE  LOCAL  DEFAULT     1 $x
+         2: 80000034     0 NOTYPE  LOCAL  DEFAULT     1 park
+         3: 80000020     0 NOTYPE  LOCAL  DEFAULT     1 zero_bss
+         4: 80000030     0 NOTYPE  LOCAL  DEFAULT     1 bss_done
+        11: 00000000     0 FILE    LOCAL  DEFAULT   ABS kmain.c
+        23: 80000000     0 NOTYPE  GLOBAL DEFAULT     1 _start
+        24: 80004070     0 NOTYPE  GLOBAL DEFAULT     2 __stack_top
+        25: 80000064     0 NOTYPE  GLOBAL DEFAULT     2 __bss_start
+        26: 80000064     0 NOTYPE  GLOBAL DEFAULT     2 __bss_end
+        27: 8000003c    40 FUNC    GLOBAL DEFAULT     1 kmain
+  </script>
+  <ul>
+    <li><b>Bind</b>: <code>GLOBAL</code> symbols are visible to other files (<code>.globl</code> in assembly, non-<code>static</code> in C); <code>LOCAL</code> ones only within their own file.</li>
+    <li><b>Type</b>: clang marks C functions <code>FUNC</code> and variables <code>OBJECT</code>, with sizes. Assembly labels are <code>NOTYPE</code> with size 0 unless you add <code>.type</code>/<code>.size</code> directives, as clang's own <code>.s</code> output does.</li>
+    <li><b>Ndx</b>: the section number, or <code>ABS</code> for an absolute value, or <code>UND</code> for undefined (in a <code>.o</code>: "another file must provide this").</li>
+    <li><code>$x</code> and <code>$d</code> are <b>mapping symbols</b>: they mark where code (<code>$x</code>) and data (<code>$d</code>) start, so disassemblers don't decode data as instructions.</li>
+    <li>The linker-script symbols (<code>__stack_top</code> and friends) are ordinary global symbols with values set by the script.</li>
+  </ul>
+
+  <h2 id="relocations">Relocations</h2>
+  <p>When clang compiles <code>where.c</code>, it doesn't know where <code>bump.calls</code> will end up, so it emits instructions with blank immediates and a <b>relocation</b> for each: "at this offset, put this part of this symbol's final address". <code>llvm-readelf -r where.o</code> (first rows):</p>
+  <script type="text/x-code" data-lang="out" data-tag="llvm-readelf -r">
+    Relocation section '.rela.text' at offset 0x220 contains 20 entries:
+     Offset     Info    Type                Sym. Value  Symbol's Name + Addend
+    00000010  0000031a R_RISCV_HI20           00000004   bump.calls + 0
+    00000010  00000033 R_RISCV_RELAX                     0
+    00000014  0000031b R_RISCV_LO12_I         00000004   bump.calls + 0
+    00000014  00000033 R_RISCV_RELAX                     0
+    0000001c  0000031c R_RISCV_LO12_S         00000004   bump.calls + 0
+  </script>
+  <p>The instruction at offset 0x10 (a <code>lui</code>) gets the upper 20 bits of the address (<code>%hi</code>), the one at 0x14 (a load, I-type) the lower 12 (<code>%lo</code>), and the store at 0x1c the lower 12 split the S-type way. <code>R_RISCV_RELAX</code> marks the pair as a candidate for relaxation: if the final address is close enough, the linker may shorten the sequence. After linking, an executable has no relocations left: every blank has been filled.</p>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

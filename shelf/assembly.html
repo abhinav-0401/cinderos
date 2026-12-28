@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assembly, from the beginning · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/rvsim.css">
+</head>
+<body data-root=".." data-lesson="shelf-asm">
+<div class="layout">
+<main class="lesson">
+  <p class="eyebrow">The shelf · optional</p>
+  <h1>Assembly, from the beginning</h1>
+  <p class="lede">A refresher, for when a line of assembly in Chapter 1 stops you, or when you want some practice. Nothing in the course depends on it. It covers registers, the shape of an instruction, arithmetic, memory, branches and calls, in a stepper that runs in this page.</p>
+  
+  <div class="callout tool">
+    <span class="label">Tool · the stepper</span>
+    <p>Each grey box below with a program in it is a small RISC-V computer running in your browser: it assembles the program, then lets you <b>Step</b> one instruction at a time or <b>Run</b>. The <b>listing</b> shows every instruction with its address, its 32-bit encoding split into fields, and, for pseudo-instructions, what the assembler turned them into. Other panels show the registers, the stack, memory and the program's output. You can edit the code and run it again. It implements RV32IM, the same instructions your kernel will use (minus the privileged ones), and places code at 0x80000000 like QEMU does.</p>
+    <p>There's no OS in the stepper, so it pretends to have one, reached with the <code class="i">ecall</code> instruction: put a service number in <code>a7</code>, the argument in <code>a0</code>, then <code>ecall</code>. Service <b>1</b> prints <code>a0</code> as a decimal integer, <b>4</b> prints the zero-terminated string at address <code>a0</code>, <b>11</b> prints <code>a0</code> as a character, and <b>10</b> exits. This is how real system calls look too; you'll implement them for your own kernel in Chapter 10. <a href="../shelf/toolbox.html#rvsim">More in the toolbox.</a></p>
+  </div>
+
+  <h2 id="problem">Why registers, and why 32</h2>
+  <p>A CPU computes on values. Memory holds billions of them, but memory is far away: on a modern chip a load that misses the caches takes a hundred cycles or more, while an addition takes one. So the CPU keeps a handful of values right inside its datapath, in <b>registers</b>, and instructions compute on those. Memory is touched only by explicit loads and stores. This split is called a <b>load-store architecture</b>, and RISC-V is one.</p>
+  <p>How many registers? Every instruction has to name its registers, and names cost bits. An instruction like "add these two registers, put the answer in a third" names three registers. With 32 registers each name takes 5 bits (2<sup>5</sup> = 32), so 15 of the instruction's 32 bits go on register names. With 64 registers it would be 18 bits, leaving less room for everything else, and a larger register file is also physically slower to read. With 8 registers, programs run out and keep shuffling values to and from memory. 32 is the balance most modern designs settled on.</p>
+  <div class="callout history">
+    <span class="label">The problem engineers had → what they came up with</span>
+    <p>Your 6502 had three 8-bit registers (A, X, Y), and only A could do arithmetic: transistors were expensive in 1975, so the chip leaned on fast access to the first 256 bytes of memory instead. By 1980 a chip could afford more, and compilers were doing most of the programming. The <b>RISC</b> projects (Berkeley's RISC-I in 1981, Stanford's MIPS) bet on many general registers, simple fixed-size instructions, and only loads and stores touching memory. That made the chip simple and fast, and made life easy for compilers. RISC-V, started at Berkeley in 2010 as an open instruction set anyone may implement, is a direct descendant.</p>
+    <p>The cost: programs need more instructions than on a CPU whose instructions can work on memory directly. In practice the simpler, faster instructions win.</p>
+  </div>
+
+  <h2 id="registers">The 32 registers and their two names</h2>
+  <p>The registers are called <code>x0</code> to <code>x31</code>. To the hardware they are all the same, with one exception: <b><code>x0</code> always reads as zero</b>, and writes to it are thrown away. That sounds like a waste of a register, but it gives you a free constant 0 and a place to throw unwanted results, which saves many instructions (you'll see <code>zero</code> in almost every pseudo-instruction expansion). There is also <code>pc</code>, the program counter, which instructions can't name directly.</p>
+  <p>Software agrees how each register is used, and the agreement gives them second names, the <b>ABI names</b>. Assemblers and disassemblers accept and print these, and so will we:</p>
+  <div class="table-wrap"><table>
+    <tr><th>Register</th><th>ABI name</th><th>Used for</th><th>Preserved across a call?</th></tr>
+    <tr><td><code>x0</code></td><td><code>zero</code></td><td>Always 0</td><td>(constant)</td></tr>
+    <tr><td><code>x1</code></td><td><code>ra</code></td><td>Return address: where a function goes back to</td><td>No</td></tr>
+    <tr><td><code>x2</code></td><td><code>sp</code></td><td>Stack pointer (<a href="../ch1/stack.html">lesson 1.2</a>)</td><td>Yes</td></tr>
+    <tr><td><code>x3</code></td><td><code>gp</code></td><td>Global pointer: an optional shortcut to globals. We don't use it.</td><td>(unused)</td></tr>
+    <tr><td><code>x4</code></td><td><code>tp</code></td><td>Thread pointer: per-thread data. Unused for now.</td><td>(unused)</td></tr>
+    <tr><td><code>x5</code>–<code>x7</code>, <code>x28</code>–<code>x31</code></td><td><code>t0</code>–<code>t6</code></td><td>Temporaries: scratch values</td><td>No</td></tr>
+    <tr><td><code>x8</code>, <code>x9</code>, <code>x18</code>–<code>x27</code></td><td><code>s0</code>–<code>s11</code></td><td>Saved registers: values that must survive calls. <code>s0</code> is also <code>fp</code>, the frame pointer.</td><td>Yes</td></tr>
+    <tr><td><code>x10</code>–<code>x17</code></td><td><code>a0</code>–<code>a7</code></td><td>Function arguments; <code>a0</code> and <code>a1</code> also return values</td><td>No</td></tr>
+  </table></div>
+  <p>The last column will make full sense in <a href="../ch1/convention.html">lesson 1.3</a>, where you find out <em>why</em> some registers are preserved and others aren't. For now: <code>a</code> for arguments, <code>t</code> for throwaway, <code>s</code> for saved. Here is a first program. Press Step four times and watch <code>a0</code>, <code>a1</code> and <code>a2</code>:</p>
+  <div class="rvsim" data-id="ch1-first" data-show="regs">
+    <script type="text/plain">
+      # Your first steps. Press Step and watch a0 and a1 change.
+          li   a0, 7          # a0 = 7
+          addi a0, a0, 1      # a0 = a0 + 1        -> 8
+          add  a1, a0, a0     # a1 = a0 + a0       -> 16
+          sub  a2, a1, a0     # a2 = a1 - a0       -> 8
+          li   a7, 10         # pretend-OS service 10: exit
+          ecall
+    </script>
+  </div>
+  <p>The syntax is always <i>operation destination, source, source</i>: <code>add a1, a0, a0</code> means <code>a1 = a0 + a0</code>. Everything after <code>#</code> is a comment. Four instructions appear here: <code class="i">addi</code> adds a constant, <code class="i">add</code> adds two registers, <code class="i">sub</code> subtracts, and <code class="i">li</code> loads a constant (it's a pseudo-instruction: look at what the listing turned it into).</p>
+
+  <h2 id="encoding">One instruction, decoded field by field</h2>
+  <p>In your 6502 emulator, the opcode was the first byte, and a 256-entry table told you everything else: the addressing mode, how many operand bytes followed. RISC-V instructions are all exactly 32 bits (without the compressed extension, which we left out), and the decoder never needs a table to find the registers, because they always sit in the same bit positions. Take <code>addi a0, a0, 1</code>. Its encoding is <code>0x00150513</code>. Written out in binary and cut into fields:</p>
+  <div class="enc" style="grid-template-columns: 12fr 5fr 3fr 5fr 7fr">
+    <div class="f imm"><small>bits 31–20</small><b>imm[11:0]</b><i>000000000001</i><small>= 1</small></div>
+    <div class="f rs1"><small>19–15</small><b>rs1</b><i>01010</i><small>= x10 (a0)</small></div>
+    <div class="f fn"><small>14–12</small><b>funct3</b><i>000</i><small>ADDI</small></div>
+    <div class="f rd"><small>11–7</small><b>rd</b><i>01010</i><small>= x10 (a0)</small></div>
+    <div class="f op"><small>6–0</small><b>opcode</b><i>0010011</i><small>OP-IMM</small></div>
+  </div>
+  <ul>
+    <li><b>opcode</b> (bits 0 to 6) says which family: <code>0010011</code> is "register-immediate arithmetic". The low two bits are always <code>11</code> for 32-bit instructions; that's how a CPU with the compressed extension tells 16-bit and 32-bit instructions apart.</li>
+    <li><b>funct3</b> picks the operation within the family: <code>000</code> is add. (Others in the same family are <code class="i">slti</code>, <code class="i">xori</code>, <code class="i">ori</code>, <code class="i">andi</code>, the shifts.)</li>
+    <li><b>rd</b> is the destination register, <b>rs1</b> the source register: 5 bits each, here both 10, which is <code>a0</code>.</li>
+    <li><b>imm</b> is the immediate, the constant written in the instruction itself: 12 bits.</li>
+  </ul>
+  <p>Now an instruction with three registers, <code>add a1, a0, a0</code>, encoded as <code>0x00a505b3</code>. There's no immediate, so the top bits hold a second source register and an extra function field:</p>
+  <div class="enc" style="grid-template-columns: 7fr 5fr 5fr 3fr 5fr 7fr">
+    <div class="f fn"><small>31–25</small><b>funct7</b><i>0000000</i><small>add</small></div>
+    <div class="f rs2"><small>24–20</small><b>rs2</b><i>01010</i><small>a0</small></div>
+    <div class="f rs1"><small>19–15</small><b>rs1</b><i>01010</i><small>a0</small></div>
+    <div class="f fn"><small>14–12</small><b>funct3</b><i>000</i><small>add/sub</small></div>
+    <div class="f rd"><small>11–7</small><b>rd</b><i>01011</i><small>a1</small></div>
+    <div class="f op"><small>6–0</small><b>opcode</b><i>0110011</i><small>OP</small></div>
+  </div>
+  <p><code>sub a2, a1, a0</code> is <code>0x40a58633</code>: the same opcode and funct3 as <code>add</code>, but funct7 is <code>0100000</code>. One bit tells add from subtract. Notice that <code>rs1</code> sits in bits 19 to 15 in both layouts, and <code>rd</code> in bits 11 to 7. That's deliberate: the hardware can start reading registers before it has finished working out what the instruction is.</p>
+  <p>RISC-V has six such layouts, called <b>formats</b>: <b>R</b> (three registers, like <code>add</code>), <b>I</b> (two registers and a 12-bit immediate, like <code>addi</code> and loads), <b>S</b> (stores), <b>B</b> (branches), <b>U</b> (a 20-bit upper immediate, like <code class="i">lui</code>) and <b>J</b> (jumps). Each entry on the <a href="../shelf/isa.html">instruction shelf</a> draws its format. The stepper's listing decodes every instruction you write this way, so look at it whenever a line puzzles you.</p>
+  <div class="quiz" data-id="ch1-q-encode" data-answer="1">
+    <p class="q">The ROM's <code>lw t0, 24(t0)</code> was <code>0x0182a283</code>. Loads use the I format, like <code>addi</code>. Which part of that hex holds the 24?</p>
+    <ol class="options">
+      <li>The last two hex digits, <code>83</code></li>
+      <li>The first three hex digits, <code>018</code> (bits 31 to 20)</li>
+      <li>The middle digits, <code>2a2</code></li>
+      <li>It isn't in the instruction: it's in a register</li>
+    </ol>
+    <div class="explain"><p>In the I format the immediate is bits 31 to 20, which are exactly the first three hex digits: <code>0x018</code> = 24. The <code>83</code> at the end holds the opcode <code>0000011</code> (loads) plus the low bit of <code>rd</code>. Reading hex this way only works for fields that line up with 4-bit boundaries; for the others, write out the binary as above.</p></div>
+  </div>
+
+  <h2 id="immediates">Arithmetic and immediates: why 12 bits, and how li cheats</h2>
+  <p>Count the bits in the I format: 7 for the opcode, 5 for <code>rd</code>, 3 for funct3, 5 for <code>rs1</code>. That leaves 32 − 20 = <b>12 bits</b> for the immediate. Before the addition, the CPU <b>sign-extends</b> it: it copies bit 11 into all the upper bits, so the 12 bits are read as a two's complement number from −2048 to +2047. (Two's complement and sign extension are on the <a href="../shelf/numbers.html#twos">numbers shelf page</a>.) That's why <code>addi a1, zero, -1</code> works: the immediate <code>0xfff</code> becomes <code>0xffffffff</code>.</p>
+  <p>So how do you get a full 32-bit constant like 0x12345678 into a register? In two steps. <code class="i">lui</code> (load upper immediate, U format) has a 20-bit immediate and puts it in the <em>top</em> 20 bits of the register, with zeros below: <code>lui a4, 0x12345</code> gives <code>0x12345000</code>. Then <code>addi a4, a4, 0x678</code> fills in the low 12 bits. The pseudo-instruction <code class="i">li</code> does this for you, choosing the shortest sequence. Step through these and compare each <code>li</code> with its expansion in the listing:</p>
+  <div class="rvsim" data-id="ch1-li" data-show="regs">
+    <script type="text/plain">
+      # How li becomes real instructions. Look at the listing: each li is expanded.
+          li   a0, 5             # fits in 12 bits: one addi
+          li   a1, -1            # negative, still fits: one addi
+          li   a2, 2047          # the largest 12-bit immediate
+          li   a3, 2048          # one too big for addi
+          li   a4, 0x12345678    # lui 0x12345, then addi 0x678
+          li   a5, 0x12345FFF    # watch the upper part become 0x12346
+          li   a6, 0x10000000    # low 12 bits are zero: lui alone
+          li   a7, 10
+          ecall
+    </script>
+  </div>
+  <p>The interesting one is <code>0x12345FFF</code>. The naive split is <code>lui 0x12345</code> plus <code>addi 0xFFF</code>. But <code>addi</code> sign-extends: <code>0xFFF</code> means <b>−1</b>, so you'd get <code>0x12345000 − 1 = 0x12344FFF</code>. Wrong by 0x1000. The fix is to add one to the upper part whenever bit 11 of the lower part is set, so the negative low part brings it back down: <code>lui 0x12346</code> then <code>addi −1</code> gives <code>0x12346000 − 1 = 0x12345FFF</code>. Assemblers compute the upper part as <code>(value + 0x800) &gt;&gt; 12</code>: adding 0x800 carries into bit 12 exactly when bit 11 is set. Here's clang's own expansion, from <code>llvm-objdump -d -M no-aliases</code> (the flag shows real instructions instead of pseudo-instruction names):</p>
+  <script type="text/x-code" data-lang="dis" data-tag="llvm-objdump" data-title="clang's choices for the same li instructions">
+           0: 00500513     	addi	a0, zero, 0x5
+           4: fff00593     	addi	a1, zero, -0x1
+           8: 7ff00613     	addi	a2, zero, 0x7ff
+           c: 00100693     	addi	a3, zero, 0x1
+          10: 00b69693     	slli	a3, a3, 0xb
+          14: 12345737     	lui	a4, 0x12345
+          18: 67870713     	addi	a4, a4, 0x678
+          1c: 123467b7     	lui	a5, 0x12346
+          20: fff78793     	addi	a5, a5, -0x1
+          24: 10000837     	lui	a6, 0x10000
+  </script>
+  <div class="callout real">
+    <span class="label">The run differs from the books</span>
+    <p>Books say a constant that doesn't fit in 12 bits becomes <code>lui</code> + <code>addi</code>. For 2048, clang 21 did something else: <code>addi a3, zero, 1</code> then <code class="i">slli</code> <code>a3, a3, 11</code> (shift left by 11: 1 × 2<sup>11</sup> = 2048). Also two instructions, and LLVM prefers it here. Both are correct; <code>li</code> means "any sequence that produces this value". If the stepper's listing shows a different expansion for 2048, that's the same freedom.</p>
+  </div>
+  <p>The other arithmetic and logic instructions follow the same pattern, in register-register (R) and register-immediate (I) forms: <code class="i">and</code>/<code class="i">andi</code>, <code class="i">or</code>/<code class="i">ori</code>, <code class="i">xor</code>/<code class="i">xori</code>, shifts <code class="i">sll</code>/<code class="i">slli</code>, <code class="i">srl</code>/<code class="i">srli</code> (logical: shifts in zeros) and <code class="i">sra</code>/<code class="i">srai</code> (arithmetic: shifts in copies of the sign bit), and comparisons <code class="i">slt</code>/<code class="i">sltu</code> (set to 1 if less than, signed or unsigned). The M extension adds <code class="i">mul</code>, <code class="i">div</code>, <code class="i">divu</code>, <code class="i">rem</code> and <code class="i">remu</code>. There's no <code>subi</code>: <code>addi</code> with a negative immediate does the job. And there's no <code>mov</code>: <code class="i">mv</code> <code>a0, a1</code> is <code>addi a0, a1, 0</code>.</p>
+
+  <h2 id="memory">Loads, stores and memory</h2>
+  <p>Memory is an array of bytes, each with a 32-bit address. Loads copy from memory into a register, stores copy from a register into memory, and the address is always <i>register + 12-bit offset</i>, written <code>offset(register)</code>. Words are 4 bytes, halfwords 2, bytes 1:</p>
+  <div class="table-wrap"><table>
+    <tr><th>Size</th><th>Load (signed)</th><th>Load (unsigned)</th><th>Store</th></tr>
+    <tr><td>Word, 32 bits</td><td><code class="i">lw</code></td><td>(no need: fills the register)</td><td><code class="i">sw</code></td></tr>
+    <tr><td>Halfword, 16 bits</td><td><code class="i">lh</code></td><td><code class="i">lhu</code></td><td><code class="i">sh</code></td></tr>
+    <tr><td>Byte, 8 bits</td><td><code class="i">lb</code></td><td><code class="i">lbu</code></td><td><code class="i">sb</code></td></tr>
+  </table></div>
+  <p>Loading a byte into a 32-bit register leaves 24 bits to fill. <code>lbu</code> fills them with zeros, so the byte <code>0x80</code> becomes 128. <code>lb</code> sign-extends, so the same byte becomes −128. Pick the one that matches the C type: <code>unsigned char</code> wants <code>lbu</code>, <code>signed char</code> wants <code>lb</code>.</p>
+  <p>This program uses three new things. <code>.data</code> switches the assembler to the data section, <code>.word</code> places 32-bit values there, and <code class="i">la</code> (load address) is a pseudo-instruction that puts a label's address in a register (it becomes <code class="i">auipc</code> + <code>addi</code>, the same "where am I" trick as the reset ROM). Step it with the memory panel open:</p>
+  <div class="rvsim" data-id="ch1-mem" data-show="regs,memory">
+    <script type="text/plain">
+      # Loads and stores. Open the memory panel and find the three words at 'table'.
+          la   t0, table         # t0 = address of table
+          lw   a0, 0(t0)         # a0 = the whole word: 0x11223344
+          lbu  a1, 0(t0)         # the byte at the lowest address: 0x44 (little-endian!)
+          lbu  a2, 3(t0)         # the byte at table+3: 0x11
+          lb   a3, 4(t0)         # byte 0x80, sign-extended: -128
+          lbu  a4, 4(t0)         # the same byte, zero-extended: 128
+          li   t1, 0xCAFE
+          sw   t1, 8(t0)         # write a word into the third slot
+          lw   a5, 8(t0)         # and read it back
+          li   a7, 10
+          ecall
+
+          .data
+      table:
+          .word 0x11223344
+          .word 0x00000080
+          .word 0
+    </script>
+  </div>
+  <p>The word 0x11223344 is stored with its <b>least</b> significant byte, 0x44, at the lowest address. That's <b>little-endian</b> byte order, which RISC-V uses (as do x86 and ARM in practice). It's why <code>lbu a1, 0(t0)</code> gives 0x44, and why the reset ROM's device tree magic <code>d0 0d fe ed</code> read as a word came out as <code>0xedfe0dd0</code> in Chapter 0. More on the <a href="../shelf/numbers.html#endian">numbers shelf</a>.</p>
+  <p><b>Alignment.</b> A word is <b>aligned</b> when its address is a multiple of 4 (a halfword: of 2). The RISC-V specification lets a CPU either handle a misaligned load or store, perhaps slowly, or raise an exception. We tested QEMU 10.2.2: <code>lw</code> from an address ending in 1 just worked, but the atomic instruction <code class="i">amoadd.w</code> on the same address raised a misaligned-access exception. Real hardware may be stricter than QEMU, so a kernel keeps its data aligned. The C compiler does this for you; the <a href="../shelf/c-memory.html#alignment">C and memory shelf</a> shows the padding it adds to do it.</p>
+
+  <h2 id="branches">Branches and loops</h2>
+  <p>Your 6502 compared with <code>CMP</code>, which set flags (Z, N, C), and then branched on a flag. RISC-V has <b>no flags register</b>. A branch compares two registers itself and jumps if the comparison holds: <code class="i">beq</code> (equal), <code class="i">bne</code> (not equal), <code class="i">blt</code> and <code class="i">bge</code> (less than / greater or equal, signed), <code class="i">bltu</code> and <code class="i">bgeu</code> (unsigned). That's all six. Fewer flags means fewer hidden dependencies between instructions, which makes fast hardware simpler.</p>
+  <p>The others are pseudo-instructions. <code class="i">beqz</code> <code>t1, done</code> is <code>beq t1, zero, done</code> (there's <code>zero</code> again). <code class="i">ble</code> <code>t0, t1, loop</code> is <code>bge t1, t0, loop</code>: "t0 ≤ t1" is the same test as "t1 ≥ t0", so the assembler just swaps the operands. The listing shows each.</p>
+  <p>A branch's target is stored as an offset from the branch itself, in the B format: 12 bits that count in units of 2 bytes, so a branch reaches ±4 KiB. That's plenty for loops. Here's the classic one:</p>
+  <div class="rvsim" data-id="ch1-loop" data-show="regs,output">
+    <script type="text/plain">
+      # Add 1 + 2 + ... + 10 with a loop, then print the total.
+          li   a0, 0             # a0 = running total
+          li   t0, 1             # t0 = i, starting at 1
+          li   t1, 10            # t1 = the last i
+      loop:
+          add  a0, a0, t0        # total += i
+          addi t0, t0, 1         # i++
+          ble  t0, t1, loop      # while i <= 10, go round again
+          li   a7, 1             # service 1: print the integer in a0
+          ecall
+          li   a7, 10            # service 10: exit
+          ecall
+    </script>
+  </div>
+  <p>It prints <code>55</code>. Notice that the loop is "do, then test": the body runs first and the branch at the bottom decides whether to go round again. Compilers prefer this shape because it needs only one branch per iteration.</p>
+
+  <h3 id="ex-sum">Exercise: sum an array</h3>
+  <p>Now you write one. The starter loads the address of eight words, a count and a zero total. Fill in the loop so <code>a0</code> ends up as their sum, 31. Remember that each word is 4 bytes after the previous one. The program then prints the total and a newline (service 11 with <code>a0 = '\n'</code>), and the check looks at <code>a0</code> and the output. <code class="i">mv</code> copies a register: the starter uses it to keep the total in <code>s0</code> while <code>a0</code> is borrowed for the newline.</p>
+  <div class="rvsim" data-id="ch1-sumarr" data-check='{"regs":{"a0":31},"output":"31\n"}' data-show="regs,memory,output">
+    <script type="text/plain">
+      # Sum the eight words in 'numbers' into a0, then print it and a newline.
+          la   t0, numbers       # t0 = address of the first word
+          li   t1, 8             # t1 = how many words
+          li   a0, 0             # a0 = total
+
+          # TODO: loop over the 8 words, adding each one to a0.
+
+          li   a7, 1             # print a0
+          ecall
+          mv   s0, a0            # keep the total (printing '\n' needs a0)
+          li   a0, '\n'
+          li   a7, 11            # service 11: print the character in a0
+          ecall
+          mv   a0, s0            # the check looks for the total in a0
+          li   a7, 10
+          ecall
+
+          .data
+      numbers:
+          .word 3, 1, 4, 1, 5, 9, 2, 6
+    </script>
+  </div>
+  <details class="hint"><summary>The shape of the loop</summary><p>Put a label at the top. In the body: load the word at <code>0(t0)</code> into a spare register (<code>t2</code>), add it to <code>a0</code>, move <code>t0</code> on by 4, take one off <code>t1</code>. At the bottom: branch back to the label while <code>t1</code> isn't zero.</p></details>
+  <details class="solution"><summary>Reference solution</summary>
+    <script type="text/x-code" data-lang="asm">
+          la   t0, numbers       # t0 = address of the first word
+          li   t1, 8             # t1 = how many words
+          li   a0, 0             # a0 = total
+      next:
+          lw   t2, 0(t0)         # t2 = the current word
+          add  a0, a0, t2        # total += it
+          addi t0, t0, 4         # words are 4 bytes apart
+          addi t1, t1, -1        # one fewer to go
+          bnez t1, next          # any left? go round again
+    </script>
+  </details>
+
+  <h3 id="ex-strlen">Exercise: strlen</h3>
+  <p>A C string is bytes ending in a zero byte. <code>.asciz</code> places exactly that: the characters, then a 0. Count the bytes before the zero and leave the count in <code>a0</code>. The answer for <code>"CinderOS boots!"</code> is 15.</p>
+  <div class="rvsim" data-id="ch1-strlen" data-check='{"regs":{"a0":15},"output":"15\n"}' data-show="regs,memory,output">
+    <script type="text/plain">
+      # Count the bytes in 'message' before its terminating zero byte.
+      # Leave the count in a0, then print it and a newline.
+          la   t0, message       # t0 = address of the first character
+          li   a0, 0             # a0 = count
+
+          # TODO: loop: load a byte, stop if it is zero, otherwise count it and move on.
+
+          li   a7, 1
+          ecall
+          mv   s0, a0
+          li   a0, '\n'
+          li   a7, 11
+          ecall
+          mv   a0, s0
+          li   a7, 10
+          ecall
+
+          .data
+      message:
+          .asciz "CinderOS boots!"
+    </script>
+  </div>
+  <details class="hint"><summary>Which load?</summary><p>One byte at a time, unsigned: <code>lbu</code>. Test it with <code>beqz</code> before counting it, and jump out of the loop to a label placed just before the printing code.</p></details>
+  <details class="solution"><summary>Reference solution</summary>
+    <script type="text/x-code" data-lang="asm">
+          la   t0, message       # t0 = address of the first character
+          li   a0, 0             # a0 = count
+      next_char:
+          lbu  t1, 0(t0)         # t1 = the byte at t0
+          beqz t1, done          # zero byte: the string has ended
+          addi a0, a0, 1         # count it
+          addi t0, t0, 1         # next byte
+          j    next_char
+      done:
+          li   a7, 1
+          ecall
+    </script>
+    <p>This is a "test at the top" loop, so the empty string correctly gives 0. Chapter 3 writes the same function in C for the kernel.</p>
+  </details>
+
+  <h2 id="calls">jal, jalr, and what call and ret really are</h2>
+  <p>A function call needs two things: jump to the function, and remember where to come back to. RISC-V does both in one instruction. <code class="i">jal</code> <code>rd, label</code> (jump and link, J format) stores the address of the <em>next</em> instruction (<code>pc + 4</code>) in <code>rd</code>, then jumps. <code class="i">jalr</code> <code>rd, offset(rs1)</code> (jump and link register, I format) does the same but jumps to <code>rs1 + offset</code>, an address computed at run time.</p>
+  <p>Everything else is a pseudo-instruction built from these two:</p>
+  <div class="table-wrap"><table>
+    <tr><th>Pseudo</th><th>Expansion</th><th>Meaning</th></tr>
+    <tr><td><code class="i">j</code> <code>label</code></td><td><code>jal zero, label</code></td><td>Jump; throw the return address away</td></tr>
+    <tr><td><code class="i">jr</code> <code>t0</code></td><td><code>jalr zero, 0(t0)</code></td><td>Jump to the address in a register</td></tr>
+    <tr><td><code class="i">call</code> <code>f</code></td><td><code>auipc ra, %hi</code> + <code>jalr ra, %lo(ra)</code>, or <code>jal ra, f</code></td><td>Call: return address into <code>ra</code></td></tr>
+    <tr><td><code class="i">ret</code></td><td><code>jalr zero, 0(ra)</code></td><td>Return: jump to the address in <code>ra</code></td></tr>
+    <tr><td><code class="i">tail</code> <code>f</code></td><td><code>auipc t1</code> + <code>jalr zero</code></td><td>Jump to <code>f</code> as the last act of a function (you'll see clang use it)</td></tr>
+  </table></div>
+  <p>Why can <code>call</code> be two instructions? <code>jal</code>'s 20-bit offset reaches ±1 MiB. To reach anywhere in 4 GiB, <code>call</code> starts as <code>auipc ra, …</code> (upper 20 bits of the distance, added to <code>pc</code>) plus <code>jalr ra, …(ra)</code> (the low 12 bits, then jump). When the linker sees the target is close, it shrinks the pair to a single <code>jal</code>, a trick called <b>linker relaxation</b>. You'll see the result in Chapter 2's disassembly, where <code>call kmain</code> became <code>jal</code>.</p>
+  <p>Watch <code>ra</code> as you step through a call and a return:</p>
+  <div class="rvsim" data-id="ch1-call" data-show="regs,output">
+    <script type="text/plain">
+      # call and ret. Watch ra: call puts the return address there.
+      main:
+          li   a0, 21
+          call double            # ra = address of the next instruction; jump to double
+          li   a7, 1             # back here: print a0
+          ecall
+          li   a7, 10
+          ecall
+
+      double:
+          add  a0, a0, a0        # a0 = a0 * 2
+          ret                    # jump to the address in ra
+    </script>
+  </div>
+  <p>It prints 42. Arguments went in through <code>a0</code>, the result came back in <code>a0</code>, and <code>ra</code> carried the way home. Now ask the question that <a href="../ch1/index.html">lesson 1.1</a> answers: what happens to <code>ra</code> if <code>double</code> itself calls another function?</p>
+
+  <h2 id="practice">More practice: functions that call functions</h2>
+  <p>These assume the stack and the calling convention, so do <a href="../ch1/stack.html">lesson 1.2</a> and <a href="../ch1/convention.html">lesson 1.3</a> first.</p>
+  <h3 id="ex-nonleaf">Exercise: a non-leaf function that keeps the rules</h3>
+  <p><code>main</code> puts 1234 in <code>s0</code> and relies on it surviving. Write <code>sumsq(a, b)</code>, returning <code>square(a) + square(b)</code>. It must keep <code>square(a)</code> in <code>s0</code> while it calls <code>square</code> a second time, and it must also keep <code>b</code> safe across the first call (where?). The check wants <code>a0 = 25</code>, <code>s0 = 1234</code> and the output <code>25</code>.</p>
+  <div class="rvsim" data-id="ch1-nonleaf" data-check='{"regs":{"a0":25,"s0":1234},"output":"25\n"}' data-show="regs,stack,output">
+    <script type="text/plain">
+      # main is finished. Write sumsq so that it returns square(a) + square(b),
+      # keeps square(a) in s0 while it calls square the second time,
+      # and leaves s0 exactly as main had it.
+      main:
+          li   s0, 1234          # main relies on s0 surviving the call
+          li   a0, 3
+          li   a1, 4
+          call sumsq             # a0 = 3*3 + 4*4
+          mv   s1, a0
+          li   a7, 1
+          ecall
+          li   a0, '\n'
+          li   a7, 11
+          ecall
+          mv   a0, s1            # the check reads a0 (25) and s0 (1234)
+          li   a7, 10
+          ecall
+
+      square:                    # int square(int x): a leaf, no frame needed
+          mul  a0, a0, a0
+          ret
+
+      sumsq:                     # int sumsq(int a, int b)
+          # TODO: prologue (save ra, s0, and anything else you use from the s registers)
+          # TODO: square(a) into s0; square(b); add them into a0
+          # TODO: epilogue, then ret
+          ret
+    </script>
+  </div>
+  <details class="hint"><summary>What needs saving?</summary><p><code>ra</code>, because <code>sumsq</code> makes calls. <code>s0</code>, because you're told to use it and <code>main</code> relies on it. And <code>b</code> arrives in <code>a1</code>, which <code>square</code> may overwrite: keep it in another <code>s</code> register (<code>s1</code>), which means saving <code>s1</code> too. Three words: one 16-byte frame.</p></details>
+  <details class="hint"><summary>The order of the body</summary><p>Prologue; <code>mv s1, a1</code>; <code>call square</code> (a0 is still <code>a</code>); <code>mv s0, a0</code>; <code>mv a0, s1</code>; <code>call square</code>; <code>add a0, s0, a0</code>; epilogue restoring in the reverse order.</p></details>
+  <details class="solution"><summary>Reference solution</summary>
+    <script type="text/x-code" data-lang="asm">
+      sumsq:                     # int sumsq(int a, int b)
+          addi sp, sp, -16
+          sw   ra, 12(sp)        # we make calls: save ra
+          sw   s0, 8(sp)         # we use s0 and s1: save the caller's values
+          sw   s1, 4(sp)
+          mv   s1, a1            # b must survive the first call: keep it in s1
+          call square            # a0 = a * a
+          mv   s0, a0            # square(a) must survive the second call
+          mv   a0, s1
+          call square            # a0 = b * b
+          add  a0, s0, a0        # a*a + b*b
+          lw   s1, 4(sp)
+          lw   s0, 8(sp)
+          lw   ra, 12(sp)
+          addi sp, sp, 16
+          ret
+    </script>
+    <p>clang writes almost exactly this for the same C function.</p>
+  </details>
+
+  <h3 id="ex-fib">Exercise: recursive fib</h3>
+  <p><code>fib(n)</code> is <code>n</code> when <code>n &lt; 2</code>, otherwise <code>fib(n − 1) + fib(n − 2)</code>. Two recursive calls, so two values must survive calls: <code>n</code> (needed for the second call) and the result of the first call. <code>main</code> prints <code>fib(10)</code>, which is 55. Watch the stack panel: the frames grow and shrink like a sawtooth as the calls tree out.</p>
+  <div class="rvsim" data-id="ch1-fib" data-check='{"regs":{"a0":55},"output":"55\n"}' data-show="regs,stack,output">
+    <script type="text/plain">
+      # Write fib recursively: fib(n) = n for n < 2, otherwise fib(n-1) + fib(n-2).
+      # main is finished: it prints fib(10).
+      main:
+          li   a0, 10
+          call fib
+          mv   s1, a0
+          li   a7, 1
+          ecall
+          li   a0, '\n'
+          li   a7, 11
+          ecall
+          mv   a0, s1
+          li   a7, 10
+          ecall
+
+      fib:                       # int fib(int n)
+          # TODO
+          ret
+    </script>
+  </div>
+  <details class="hint"><summary>The base case needs no frame</summary><p>Test first: if <code>n &lt; 2</code> (<code>blt a0, t0, …</code> with <code>t0 = 2</code>), the answer is <code>n</code>, already in <code>a0</code>: jump straight to a <code>ret</code>. Only build the frame on the recursive path.</p></details>
+  <details class="hint"><summary>Which registers?</summary><p><code>s0</code> = n, <code>s1</code> = fib(n−1). Save <code>ra</code>, <code>s0</code>, <code>s1</code> in a 16-byte frame, exactly like <code>sumsq</code>.</p></details>
+  <details class="solution"><summary>Reference solution</summary>
+    <script type="text/x-code" data-lang="asm">
+      fib:                       # int fib(int n)
+          li   t0, 2
+          blt  a0, t0, fib_base  # n < 2: the answer is n itself, already in a0
+          addi sp, sp, -16
+          sw   ra, 12(sp)
+          sw   s0, 8(sp)         # s0 will hold n
+          sw   s1, 4(sp)         # s1 will hold fib(n-1)
+          mv   s0, a0
+          addi a0, s0, -1
+          call fib               # a0 = fib(n-1)
+          mv   s1, a0
+          addi a0, s0, -2
+          call fib               # a0 = fib(n-2)
+          add  a0, s1, a0
+          lw   s1, 4(sp)
+          lw   s0, 8(sp)
+          lw   ra, 12(sp)
+          addi sp, sp, 16
+      fib_base:
+          ret
+    </script>
+  </details>
+
+  <h2 id="stack-args">More than eight arguments</h2>
+  <p>Eight argument registers cover almost every function. When there are more, the extra arguments go <b>on the stack</b>: the caller makes room below its own data, stores the ninth argument at <code>0(sp)</code>, the tenth at <code>4(sp)</code>, and so on, then calls. So when the callee starts, its ninth argument is at <code>0(sp)</code>. If the callee builds a frame first, that address moves: after <code>addi sp, sp, -16</code> the ninth argument is at <code>16(sp)</code>. After the call, the caller frees the space. clang does exactly this.</p>
+  <div class="stackpic">
+    <span class="addr">S</span><span class="cell top">caller's frame</span><span class="ptr"></span>
+    <span class="addr">S−4 … S−12</span><span class="cell frame">(padding)</span><span class="ptr"></span>
+    <span class="addr">S−16</span><span class="cell frame">argument 9</span><span class="ptr">← sp at the call</span>
+    <span class="cap">The caller's outgoing argument area</span>
+  </div>
+  <h3 id="ex-nine">Exercise: read the ninth argument</h3>
+  <p><code>main</code> passes 1 to 9 to <code>sum9</code>; the ninth is on the stack. Write <code>sum9</code> to return their total, 45. If you forget the ninth you'll get 36.</p>
+  <div class="rvsim" data-id="ch1-nine" data-check='{"regs":{"a0":45},"output":"45\n"}' data-show="regs,stack,output">
+    <script type="text/plain">
+      # sum9 takes nine int arguments. The first eight arrive in a0..a7.
+      # The ninth does not fit: main stores it on the stack, at 0(sp), before the call.
+      # Write sum9 so it returns the sum of all nine.
+      main:
+          addi sp, sp, -16       # room for the ninth argument (16 keeps sp aligned)
+          li   t0, 9
+          sw   t0, 0(sp)         # argument 9 lives at 0(sp) when sum9 starts
+          li   a0, 1
+          li   a1, 2
+          li   a2, 3
+          li   a3, 4
+          li   a4, 5
+          li   a5, 6
+          li   a6, 7
+          li   a7, 8
+          call sum9
+          addi sp, sp, 16        # the caller removes the arguments it pushed
+          mv   s1, a0
+          li   a7, 1
+          ecall
+          li   a0, '\n'
+          li   a7, 11
+          ecall
+          mv   a0, s1
+          li   a7, 10
+          ecall
+
+      sum9:                      # int sum9(int a, int b, ..., int i)
+          # TODO: add a1..a7 into a0, then load the ninth argument from the stack and add it
+          ret
+    </script>
+  </div>
+  <details class="hint"><summary>Does sum9 need a frame?</summary><p>No: it calls nothing and needs only one scratch register. Without a frame, <code>sp</code> hasn't moved, so the ninth argument is still at <code>0(sp)</code>: <code>lw t0, 0(sp)</code>.</p></details>
+  <details class="solution"><summary>Reference solution</summary>
+    <script type="text/x-code" data-lang="asm">
+      sum9:                      # int sum9(int a, int b, ..., int i)
+          add  a0, a0, a1
+          add  a0, a0, a2
+          add  a0, a0, a3
+          add  a0, a0, a4
+          add  a0, a0, a5
+          add  a0, a0, a6
+          add  a0, a0, a7
+          lw   t0, 0(sp)         # the ninth argument: we made no frame, so it is still at 0(sp)
+          add  a0, a0, t0
+          ret
+    </script>
+  </details>
+
+  <h3 id="ex-triples">Exercise: hand-compile a loop that calls</h3>
+  <p>Be the compiler. Translate this C into assembly in the stepper, following the calling convention: <code>triple</code> is a leaf; <code>sum_triples</code> is a non-leaf with a loop, so decide which values must survive the call to <code>triple</code> and where they live. <code>main</code> passes the array <code>{1, 2, 3, 4}</code>; the answer is 30.</p>
+  <div class="rvsim" data-id="ch1-cc-triples" data-check='{"regs":{"a0":30},"output":"30\n"}' data-show="regs,stack,output">
+    <script type="text/plain">
+      # Hand-compile this C, following the calling convention:
+      #
+      #   int triple(int x) { return x * 3; }
+      #
+      #   int sum_triples(int *a, int n) {
+      #       int total = 0;
+      #       for (int i = 0; i < n; i++)
+      #           total += triple(a[i]);
+      #       return total;
+      #   }
+      #
+      # main is finished: it calls sum_triples on {1, 2, 3, 4} and prints the result.
+      main:
+          la   a0, values
+          li   a1, 4
+          call sum_triples
+          mv   s1, a0
+          li   a7, 1
+          ecall
+          li   a0, '\n'
+          li   a7, 11
+          ecall
+          mv   a0, s1
+          li   a7, 10
+          ecall
+
+      triple:
+          # TODO
+          ret
+
+      sum_triples:
+          # TODO
+          ret
+
+          .data
+      values:
+          .word 1, 2, 3, 4
+    </script>
+  </div>
+  <details class="hint"><summary>What survives the call?</summary><p>Three values are needed after each <code>call triple</code>: where you are in the array, how many elements are left (or where the array ends), and the total. Each goes in an <code>s</code> register, so <code>sum_triples</code> saves <code>ra</code> and three <code>s</code> registers: four words, exactly one 16-byte frame.</p></details>
+  <details class="hint"><summary>Don't forget n ≤ 0</summary><p>A C <code>for</code> loop tests before the first iteration. If you write a do-then-test loop, guard it with <code class="i">blez</code> (<code>bge zero, …</code>: branch if ≤ 0) first.</p></details>
+  <details class="solution"><summary>Reference solution, and what clang wrote</summary>
+    <script type="text/x-code" data-lang="asm" data-title="by hand">
+      triple:                    # a leaf: no frame
+          li   t0, 3
+          mul  a0, a0, t0
+          ret
+
+      sum_triples:               # a = a0, n = a1
+          addi sp, sp, -16
+          sw   ra, 12(sp)
+          sw   s0, 8(sp)         # s0 = pointer to the current element
+          sw   s1, 4(sp)         # s1 = elements left
+          sw   s2, 0(sp)         # s2 = total
+          mv   s0, a0
+          mv   s1, a1
+          li   s2, 0
+          blez s1, sum_done      # n <= 0: nothing to add
+      sum_loop:
+          lw   a0, 0(s0)         # argument: a[i]
+          call triple
+          add  s2, s2, a0        # total += triple(a[i])
+          addi s0, s0, 4
+          addi s1, s1, -1
+          bnez s1, sum_loop
+      sum_done:
+          mv   a0, s2
+          lw   s2, 0(sp)
+          lw   s1, 4(sp)
+          lw   s0, 8(sp)
+          lw   ra, 12(sp)
+          addi sp, sp, 16
+          ret
+    </script>
+    <p>clang 21 at <code>-O2</code> (with <code>__attribute__((noinline))</code> on <code>triple</code>, so it stays a call):</p>
+    <script type="text/x-code" data-lang="asm" data-title="clang -O2">
+      triple:
+      	slli	a1, a0, 1
+      	add	a0, a1, a0
+      	ret
+      sum_triples:
+      	addi	sp, sp, -16
+      	sw	ra, 12(sp)
+      	sw	s0, 8(sp)
+      	sw	s1, 4(sp)
+      	sw	s2, 0(sp)
+      	blez	a1, .LBB1_3
+      	mv	s0, a0
+      	li	s1, 0
+      	slli	a1, a1, 2
+      	add	s2, a0, a1
+      .LBB1_2:
+      	lw	a0, 0(s0)
+      	call	triple
+      	addi	s0, s0, 4
+      	add	s1, a0, s1
+      	bne	s0, s2, .LBB1_2
+      	j	.LBB1_4
+      .LBB1_3:
+      	li	s1, 0
+      .LBB1_4:
+      	mv	a0, s1
+      	lw	ra, 12(sp)
+      	lw	s0, 8(sp)
+      	lw	s1, 4(sp)
+      	lw	s2, 0(sp)
+      	addi	sp, sp, 16
+      	ret
+    </script>
+    <p>Two differences. <code>x * 3</code> became <code>(x &lt;&lt; 1) + x</code>: a shift and an add instead of a multiply. And instead of counting <code>n</code> down, clang computed the end address once (<code>a + n×4</code>, via <code class="i">slli</code> by 2) and loops until the pointer reaches it. Otherwise: the same frame, the same three <code>s</code> registers, the same loop.</p>
+  </details>
+
+
+  <h2 id="explain">Questions</h2>
+  <details class="answer"><summary>Why does an I-format immediate have 12 bits, and what range does it cover?</summary><p>32 bits minus opcode (7), rd (5), funct3 (3) and rs1 (5) leaves 12. It's sign-extended, so it covers −2048 to +2047.</p></details>
+  <details class="answer"><summary>What does <code>li t0, 0x80000800</code> expand to?</summary><p>Bit 11 of the low part (0x800) is set, so <code>addi</code> would sign-extend it to −2048. The upper part is therefore rounded up: <code>(0x80000800 + 0x800) &gt;&gt; 12 = 0x80001</code>. So <code>lui t0, 0x80001</code> (giving 0x80001000) then <code>addi t0, t0, -2048</code> (giving 0x80000800).</p></details>
+  <details class="answer"><summary>A function contains <code>lb a0, 0(a1)</code> where the C code had <code>unsigned char</code>. What breaks?</summary><p>Any byte of 0x80 or above comes out negative: 0xE9 (é in Latin-1) becomes −23 instead of 233. Comparisons like <code>c &gt; 127</code> or using it as an array index go wrong. The right instruction is <code>lbu</code>.</p></details>
+  <details class="answer"><summary>What would break if <code>x0</code> were an ordinary register?</summary><p>Every pseudo-instruction that relies on a free zero would need a register that had been set to 0 first: <code>li</code> (<code>addi rd, zero, n</code>), <code>j</code> and <code>ret</code> (discarding the link with <code>zero</code>), <code>beqz</code>, <code>mv</code>'s cousins <code>neg</code> and <code>snez</code>. Programs would waste a register and instructions keeping a zero around, and the instruction set would need separate opcodes for these cases.</p></details>
+  <details class="answer"><summary>Why does RISC-V have no "compare" instruction and no flags?</summary><p>Its branches compare two registers directly, and <code>slt</code>/<code>sltu</code> put a comparison's result in an ordinary register. Without a flags register, no instruction has hidden side effects on a shared piece of state, which makes it simpler to build CPUs that run several instructions at once.</p></details>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+<script src="../assets/rvsim.js"></script>
+</body>
+</html>

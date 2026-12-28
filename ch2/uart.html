@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The UART and volatile · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch2-uart">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 2 · Lesson 5</p>
+  <h1>The UART and volatile</h1>
+  <p class="lede">The kernel's console moves into C: a small driver for the serial port, the 16550 UART. On the way we meet memory that isn't memory, and the C keyword that tells the compiler so.</p>
+  <p class="minutes">About 40 minutes.</p>
+
+  <p>The kernel still prints with <code>puts</code> from <code>early.S</code>. That stays for emergencies, but the kernel's normal console should be C, in a file of its own, that later chapters can extend. This lesson writes its output half. The next lesson adds input.</p>
+
+  <h2 id="kmain">What kmain will call</h2>
+  <p>We start from the outside, with the two functions the rest of the kernel will use. Create <code>os/uart.h</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/uart.h" data-note="create new file" data-weave="new">
+#ifndef UART_H
+#define UART_H
+
+void uart_putc(char c);          /* send a byte ('\n' goes out as "\r\n") */
+void uart_puts(const char *s);   /* send a string, up to its zero byte */
+
+#endif
+  </script>
+  <p>The <code>#ifndef</code> lines are an include guard: if a file includes the header twice, the second copy is skipped. Now <code>kmain</code> uses it. The counter from lesson 2.2 has done its job, so it goes, along with the early console's declarations:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-note="replace everything after the first line" data-weave="in" data-cut="7" data-dim="1,4,5,7">
+/* kmain.c: the kernel's C code starts here. */
+#include "uart.h"
+
+void kmain(void)
+{
+    uart_puts("CinderOS booted. Type and I will echo.\n");
+}
+  </script>
+  <p>The banner promises an echo that the next lesson delivers. Now <code>os/uart.c</code>, starting with <code>uart_puts</code>, which is the easy one:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/uart.c" data-note="create new file" data-weave="new">
+/* uart.c: a driver for the 16550 UART at 0x10000000 on QEMU's virt board. */
+#include "uart.h"
+
+void uart_puts(const char *s)
+{
+    while (*s)
+        uart_putc(*s++);
+}
+  </script>
+  <p>It sends each byte with <code>uart_putc</code> until the zero byte. <code>uart_putc</code> is where we talk to the hardware.</p>
+
+  <h2 id="registers">The UART's registers</h2>
+  <p>A UART turns bytes into a stream of bits on a serial line, and back. The one in QEMU's <code>virt</code> board is a 16550, a chip from 1987 whose layout every PC copied. Almost every operating system still has a driver for it, which is why emulators provide one. Its registers appear as 8 bytes at 0x10000000, the address we've been storing to since lesson 0.1.</p>
+  <p>Two of them matter for sending. Offset 0, written, is <b>THR</b>, the transmit holding register: a byte stored there gets sent. Offset 5 is <b>LSR</b>, the line status register. Its bit 5, <b>THRE</b>, is 1 when the UART has room for another byte. Add names for them above <code>uart_puts</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/uart.c" data-note="after the #include, add 9 lines" data-weave="in" data-dim="1,12">
+#include "uart.h"
+
+#define UART_BASE 0x10000000UL
+
+/* registers, as offsets from UART_BASE */
+#define THR 0   /* write: the byte to send */
+#define LSR 5   /* line status */
+
+/* bits in LSR */
+#define LSR_THRE (1 << 5)   /* THR empty: room for a byte to send */
+
+void uart_puts(const char *s)
+  </script>
+  <p>Why check THRE at all? The <code>putc</code> in lesson 1.1 just waited on it, and on QEMU it's always 1. A real 16550 at 115,200 bits per second sends about 11,520 bytes a second. The CPU can store bytes millions of times faster. Bytes written while the UART is full are lost. So a correct driver waits for THRE before every byte, and on QEMU the wait ends at once.</p>
+  <aside class="side">Reading LSR in a loop until a bit changes is called <b>polling</b>. It keeps the CPU busy while it waits. Chapter 12 lets the UART interrupt the CPU instead.</aside>
+  <p>Now <code>uart_putc</code>, with a pointer to the UART's first byte:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/uart.c" data-note="before uart_puts, add 10 lines" data-weave="in" data-dim="1,14">
+#define LSR_THRE (1 << 5)   /* THR empty: room for a byte to send */
+
+static unsigned char *const uart = (unsigned char *)UART_BASE;
+
+void uart_putc(char c)
+{
+    if (c == '\n')
+        uart_putc('\r');            /* a new line needs a return first */
+    while ((uart[LSR] & LSR_THRE) == 0)
+        ;                           /* wait for room */
+    uart[THR] = (unsigned char)c;
+}
+
+void uart_puts(const char *s)
+  </script>
+  <p><code>uart</code> is a pointer that never changes (that's the <code>const</code> after the star) to bytes at 0x10000000. <code>static</code> keeps the name private to this file. So <code>uart[LSR]</code> is the byte at 0x10000005, and <code>uart[THR] = c</code> stores a byte at 0x10000000. The <code>'\r'</code> before <code>'\n'</code> is the same rule as in <code>early.S</code>'s <code>putc</code>.</p>
+  <p>Run <code>make run</code>. The Makefile picks up <code>uart.c</code> by itself:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+CinderOS booted. Type and I will echo.
+  </script>
+
+  <h2 id="volatile">The loop that reads LSR once</h2>
+  <p>It works. But look at what clang made of the waiting loop. <code>make dump</code> disassembles the whole kernel. Find <code>uart_putc</code>:</p>
+  <script type="text/x-code" data-lang="dis" data-tag="make dump" data-note="uart_putc only" data-hl="8,15">
+80000144 <uart_putc>:
+80000144: 00a00613     	li	a2, 0xa
+80000148: 100005b7     	lui	a1, 0x10000
+8000014c: 02c51063     	bne	a0, a2, 0x8000016c <uart_putc+0x28>
+80000150: 0055c603     	lbu	a2, 0x5(a1)
+80000154: 02067613     	andi	a2, a2, 0x20
+80000158: 00061463     	bnez	a2, 0x80000160 <uart_putc+0x1c>
+8000015c: 0000006f     	j	0x8000015c <uart_putc+0x18>
+80000160: 10000637     	lui	a2, 0x10000
+80000164: 00d00693     	li	a3, 0xd
+80000168: 00d60023     	sb	a3, 0x0(a2)
+8000016c: 0055c583     	lbu	a1, 0x5(a1)
+80000170: 0205f593     	andi	a1, a1, 0x20
+80000174: 00059463     	bnez	a1, 0x8000017c <uart_putc+0x38>
+80000178: 0000006f     	j	0x80000178 <uart_putc+0x34>
+8000017c: 100005b7     	lui	a1, 0x10000
+80000180: 00a58023     	sb	a0, 0x0(a1)
+80000184: 00008067     	ret
+  </script>
+  <p>The wait appears twice: once before the <code>'\r'</code>, once before <code>c</code>. Each copy loads LSR once, with the <code>lbu</code> from offset 5, and tests bit 5. If the bit is set, it carries on. If it's clear, the highlighted line jumps to itself, for ever. It never reads LSR again.</p>
+  <p>Clang's reasoning is correct for memory. Nothing in the loop stores to <code>uart[5]</code>, so its value can't change, so reading it once is enough. But <code>uart[5]</code> isn't memory. It's a register in a device, and the device changes it as it sends bytes. On QEMU THRE is always 1, so this kernel works here. On a real 16550, the first time the UART was busy, it would hang.</p>
+  <p>Stores have the same problem. If C code stores twice to the same place with no read between, clang may drop the first store, since nobody could have seen it. To a UART, each store is a character.</p>
+  <p>C has a word for this: <code>volatile</code>. It tells the compiler that every read and every write of this object matters. Each one in the source must happen, as many times as written, in the order written. Make the bytes volatile:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/uart.c" data-note="replace 1 line" data-weave="in" data-cut="1" data-dim="1,5">
+#define LSR_THRE (1 << 5)   /* THR empty: room for a byte to send */
+
+static volatile unsigned char *const uart = (volatile unsigned char *)UART_BASE;
+
+void uart_putc(char c)
+  </script>
+  <p>Read the declaration from the right: <code>uart</code> is a constant pointer to volatile unsigned bytes. The pointer itself is an ordinary constant. What it points at is volatile. Run <code>make dump</code> again:</p>
+  <script type="text/x-code" data-lang="dis" data-tag="make dump" data-note="uart_putc only" data-hl="7,14">
+80000144 <uart_putc>:
+80000144: 00a00613     	li	a2, 0xa
+80000148: 100005b7     	lui	a1, 0x10000
+8000014c: 00c51e63     	bne	a0, a2, 0x80000168 <uart_putc+0x24>
+80000150: 0055c603     	lbu	a2, 0x5(a1)
+80000154: 02067613     	andi	a2, a2, 0x20
+80000158: fe060ce3     	beqz	a2, 0x80000150 <uart_putc+0xc>
+8000015c: 10000637     	lui	a2, 0x10000
+80000160: 00d00693     	li	a3, 0xd
+80000164: 00d60023     	sb	a3, 0x0(a2)
+80000168: 0055c603     	lbu	a2, 0x5(a1)
+8000016c: 02067613     	andi	a2, a2, 0x20
+80000170: fe060ce3     	beqz	a2, 0x80000168 <uart_putc+0x24>
+80000174: 100005b7     	lui	a1, 0x10000
+80000178: 00a58023     	sb	a0, 0x0(a1)
+8000017c: 00008067     	ret
+  </script>
+  <p>Now the branch goes back to the <code>lbu</code>, so every pass of the loop reads LSR again. That's the loop we wrote.</p>
+  <aside class="side"><code>volatile</code> only controls the compiler. A fast CPU can reorder memory accesses by itself, and only a <code>fence</code> instruction stops that. A single UART on QEMU doesn't need one. The disk driver in Chapter 13 will.</aside>
+
+  <h2 id="headers">make doesn't know about uart.h</h2>
+  <p>One more thing. <code>kmain.c</code> and <code>uart.c</code> both include <code>uart.h</code>. Change the header, or just touch it, and run <code>make</code>:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="after touch uart.h">
+make: `kernel.elf' is up to date.
+  </script>
+  <p>Our pattern rule says <code>kmain.o</code> is made from <code>kmain.c</code> and nothing else. If we'd changed a declaration in <code>uart.h</code>, the old <code>.o</code> files would stay, built against the old one. The simple fix is to make every C file depend on every header. First a list of them:</p>
+  <script type="text/x-code" data-lang="make" data-title="os/Makefile" data-note="after OBJS, add 1 line" data-weave="in" data-dim="1,4">
+OBJS    := $(patsubst %.S,%.o,$(patsubst %.c,%.o,$(SRCS)))
+HEADERS := $(wildcard *.h)
+
+kernel.elf: $(OBJS) kernel.ld
+  </script>
+  <p>Then add it to the rule for C files:</p>
+  <script type="text/x-code" data-lang="make" data-title="os/Makefile" data-note="replace 1 line" data-weave="in" data-cut="1" data-dim="1,4">
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS)
+
+%.o: %.c $(HEADERS)
+	$(CC) $(CFLAGS) -c -o $@ $<
+  </script>
+  <p>Touch <code>uart.h</code> again, and <code>make</code> compiles all three C files. That's more than it strictly needs, since <code>report.c</code> doesn't include <code>uart.h</code>. But it never builds too little, and for a kernel this size the extra second doesn't matter.</p>
+
+  <section class="task" data-id="ch2-uart-task" data-check="ch2-uart">
+    <h3>Check it</h3>
+    <p>The check boots the kernel with two harts and expects the banner, once. Then it looks for an instruction that jumps to itself in <code>uart_putc</code>, and checks that touching <code>uart.h</code> rebuilds <code>kmain.o</code> and <code>uart.o</code>:</p>
+    <div class="cmd"><span>python3 check.py ch2-uart</span></div>
+    <details class="solution"><summary>The changed files, for comparison</summary>
+<!--FILES ch2-uart: uart.h uart.c kmain.c Makefile-->
+      <script type="text/x-code" data-lang="c" data-title="os/uart.h" data-src="ch2-uart/uart.h">
+#ifndef UART_H
+#define UART_H
+
+void uart_putc(char c);          /* send a byte ('\n' goes out as "\r\n") */
+void uart_puts(const char *s);   /* send a string, up to its zero byte */
+
+#endif
+      </script>
+      <script type="text/x-code" data-lang="c" data-title="os/uart.c" data-src="ch2-uart/uart.c">
+/* uart.c: a driver for the 16550 UART at 0x10000000 on QEMU's virt board. */
+#include "uart.h"
+
+#define UART_BASE 0x10000000UL
+
+/* registers, as offsets from UART_BASE */
+#define THR 0   /* write: the byte to send */
+#define LSR 5   /* line status */
+
+/* bits in LSR */
+#define LSR_THRE (1 << 5)   /* THR empty: room for a byte to send */
+
+static volatile unsigned char *const uart = (volatile unsigned char *)UART_BASE;
+
+void uart_putc(char c)
+{
+    if (c == '\n')
+        uart_putc('\r');            /* a new line needs a return first */
+    while ((uart[LSR] & LSR_THRE) == 0)
+        ;                           /* wait for room */
+    uart[THR] = (unsigned char)c;
+}
+
+void uart_puts(const char *s)
+{
+    while (*s)
+        uart_putc(*s++);
+}
+      </script>
+      <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-src="ch2-uart/kmain.c">
+/* kmain.c: the kernel's C code starts here. */
+#include "uart.h"
+
+void kmain(void)
+{
+    uart_puts("CinderOS booted. Type and I will echo.\n");
+}
+      </script>
+      <script type="text/x-code" data-lang="make" data-title="os/Makefile" data-src="ch2-uart/Makefile">
+# Makefile for CinderOS. `make` builds kernel.elf, `make run` boots it.
+
+# Homebrew's LLVM isn't on your PATH, so we give its folder.
+LLVM    ?= /opt/homebrew/opt/llvm/bin
+CC      := $(LLVM)/clang
+OBJDUMP := $(LLVM)/llvm-objdump
+QEMU    := qemu-system-riscv32
+
+CFLAGS  := --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 \
+           -ffreestanding -nostdlib -O2 -g -Wall -Wextra
+LDFLAGS := -fuse-ld=lld -Wl,-T,kernel.ld
+
+QEMUFLAGS := -machine virt -bios none -nographic -serial mon:stdio
+
+# Every .S and .c file in this folder is part of the kernel.
+SRCS    := $(wildcard *.S) $(wildcard *.c)
+OBJS    := $(patsubst %.S,%.o,$(patsubst %.c,%.o,$(SRCS)))
+HEADERS := $(wildcard *.h)
+
+kernel.elf: $(OBJS) kernel.ld
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS)
+
+%.o: %.c $(HEADERS)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+%.o: %.S
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+run: kernel.elf
+	$(QEMU) $(QEMUFLAGS) -kernel kernel.elf
+
+dump: kernel.elf
+	$(OBJDUMP) -d kernel.elf
+
+clean:
+	rm -f *.o kernel.elf
+
+.PHONY: run dump clean
+      </script>
+<!--/FILES-->
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Look for <code>uart_puts</code> in <code>make dump</code>. Does it call <code>uart_putc</code>?</p>
+      <details class="answer"><summary>Answer</summary><p>No. Clang copied <code>uart_putc</code> into <code>uart_puts</code>, which is called <i>inlining</i>. The loop over the string contains both waits on LSR, with a <code>beqz</code> back to each <code>lbu</code>, and the <code>sb</code> stores to THR. There is no <code>jal</code> at all. Because <code>uart</code> is volatile, the inlined copy still reads LSR on every pass.</p></details></li>
+    <li><p>QEMU's monitor can read the UART's registers like memory. Run the kernel, open the monitor, and read LSR with <code>xp /1bx 0x10000005</code>. Which bits are set?</p>
+      <details class="answer"><summary>Answer</summary><p>It prints <code>0x60</code>: bits 5 and 6. Bit 5 is THRE, room for a byte to send. Bit 6 is TEMT, “transmitter empty”: nothing is being sent at all. Bit 0, DR, is clear because nothing has been typed. Lesson 2.6 uses it.</p></details></li>
+  </ol>
+
+  <section class="design-note">
+    <h2 id="design-note">Design note: devices at memory addresses</h2>
+    <p>There are two ways to reach a device's registers. One is a separate set of addresses with its own instructions. Intel's 8080 and every x86 since have <code>in</code> and <code>out</code> instructions for numbered “ports”, and the PC's first serial port, a 16550 like ours, is at port 0x3F8. The other is memory-mapped I/O: the registers answer at ordinary addresses, and ordinary loads and stores reach them. A 6502 works this way. The C64's sound chip sits at 0xD400, in the same address space as RAM.</p>
+    <p>RISC-V has only memory-mapped I/O. There are no I/O instructions at all. I like that. It makes the instruction set smaller, every load and store works on devices, and C can reach a register with a plain pointer, as <code>uart.c</code> does.</p>
+    <p>The cost is what this lesson ran into. A device register looks like memory to the compiler, so the compiler treats it like memory, and the driver has to say otherwise with <code>volatile</code>. Forget it and the code may still work, as ours did on QEMU, until the day the hardware is slower than the emulator. With port I/O that mistake is impossible, because an <code>in</code> instruction is never optimised away. Memory-mapped I/O trades that safety for simplicity, and leaves the care to us.</p>
+  </section>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

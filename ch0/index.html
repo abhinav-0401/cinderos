@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make the machine speak · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch0">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 0 · Lesson 1</p>
+  <h1>Make the machine speak</h1>
+  <p class="lede">We write the first lines of an operating system, and a computer with no software on it prints a letter.</p>
+  <p class="minutes">About 35 minutes.</p>
+
+  <p>You've written hello world in many languages, and none of those programs printed anything themselves. Each one passed its text to a library or runtime, which passed it to macOS, and macOS put it on the screen. The program asked, and something else did the work.</p>
+  <p>In this course we write that something else. We start with a machine that has no software on it and build up to memory management, processes, a filesystem we design, and a shell. It's one program from start to end. The file you're about to create is the first file of that kernel, and the letter it prints is its first output.</p>
+  <p>So how do you print a letter when there's no operating system to ask?</p>
+
+  <h2 id="install">Installing the tools and writing the kernel</h2>
+  <p>We need a compiler that can produce RISC-V code, a linker, and an emulated RISC-V computer. Homebrew has all three:</p>
+  <div class="cmd"><span>brew install llvm lld qemu</span></div>
+  <aside class="side">macOS comes with a <code>clang</code>, but Apple builds it without RISC-V support. Homebrew installs its own clang in a separate folder so the two don't clash. That's why we need the long path.</aside>
+  <p>The compiler is in a folder with a long path, so save it in a variable:</p>
+  <script type="text/x-code" data-lang="term">
+    $ echo 'export LLVM=/opt/homebrew/opt/llvm/bin' >> ~/.zshrc
+    $ source ~/.zshrc
+  </script>
+  <p>The course folder has a nearly empty folder called <code>os/</code>. Everything we write goes there. Here's the kernel:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="create new file" data-weave="new">
+# boot.S: the first code of ours that the machine runs.
+
+    .text
+    .globl _start
+
+_start:
+    li   t0, 0x10000000     # the serial port
+    li   t1, 'X'
+    sb   t1, 0(t0)          # a byte stored there gets sent
+  </script>
+  <p><code class="i">li</code> puts a number in a register. So <code>t0</code> gets the address 0x10000000 and <code>t1</code> gets the letter X. <code class="i">sb</code>, “store byte”, writes the byte in <code>t1</code> to the address in <code>t0</code>. The lines starting with a dot are directives for the assembler, not instructions. <code>.text</code> says code follows. <code>.globl _start</code> makes the name <code>_start</code> visible outside this file, because the linker looks for it.</p>
+  <p>Build it. The command is long, and we'll go through it in a few minutes:</p>
+  <div class="cmd"><span>cd os</span></div>
+  <div class="cmd"><span>$LLVM/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -nostdlib -fuse-ld=lld -Wl,-Ttext=0x80000000 -o kernel.elf boot.S</span></div>
+  <p>No output means it worked, and there's now a <code>kernel.elf</code>. Before you start the machine: <kbd>Ctrl</kbd>+<kbd>C</kbd> won't stop it. QEMU passes that key to the emulated computer, and our kernel ignores it. <b>To quit, press <kbd>Ctrl</kbd>+<kbd>A</kbd>, let go, then press <kbd>X</kbd>.</b> Now run it:</p>
+  <div class="cmd"><span>qemu-system-riscv32 -machine virt -bios none -nographic -serial mon:stdio -kernel kernel.elf</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+    X
+  </script>
+  <p>That X came from our code alone. No operating system was involved. Three instructions ran on an empty machine, and one of them printed a letter.</p>
+
+  <h2 id="store">A store that prints</h2>
+  <p>The one that printed was <code>sb</code>, a store. In C it would be <code>*(char *)0x10000000 = 'X';</code>, an assignment through a pointer. Normally that just changes memory. It shouldn't put anything on a screen.</p>
+  <p>For the CPU, it did just change memory: it wrote one byte to an address and moved on. But between the CPU and the rest of the board, there's circuitry that checks each address and sends the access to the right place. On this board, 0x10000000 isn't RAM. It belongs to a chip called a <b>UART</b>, which runs a serial port. When a byte is written to the UART's first address, the UART sends that byte out over the serial line.</p>
+  <figure class="sketch">
+    <svg viewBox="0 0 640 250" role="img" aria-label="The CPU sends out an address and a byte. Circuitry on the board looks at the address and passes the byte either to RAM or, for 0x10000000, to the UART, which prints it.">
+      <g class="ink">
+        <path d="M18 88 C52 85 88 90 122 86 C125 108 120 134 124 158 C88 161 54 156 20 160 C15 136 21 112 18 88Z"/>
+        <path d="M272 124 C285 106 300 88 317 71 C334 88 349 105 364 122 C349 141 334 158 318 176 C302 159 287 142 272 124Z"/>
+        <path d="M492 26 C532 23 580 28 620 25 C624 45 618 66 621 88 C578 91 536 86 494 90 C490 68 496 47 492 26Z"/>
+        <path d="M492 158 C532 155 580 160 620 157 C624 177 618 198 621 220 C578 223 536 218 494 222 C490 200 496 179 492 158Z"/>
+        <path d="M130 124 C174 120 220 128 264 123 M253 115 C257 118 261 121 265 123 C261 127 257 131 254 135"/>
+        <path d="M350 100 C392 86 440 68 483 58 M470 53 C475 55 480 56 484 57 C480 62 477 67 475 72"/>
+        <path class="faint" d="M350 144 C392 160 440 176 483 188 M469 190 C474 190 480 189 484 188 C481 184 478 179 476 174"/>
+      </g>
+      <g>
+        <text x="71" y="131">CPU</text><text class="small" x="318" y="119">whose is</text><text class="small" x="318" y="139">it?</text>
+        <text x="557" y="65">UART</text><text x="557" y="197">RAM</text>
+        <text class="small hot" x="198" y="92">'X' to</text><text class="small hot" x="198" y="112">0x10000000</text>
+        <text class="small" x="408" y="58">this one</text><text class="small dim" x="402" y="200">usually</text>
+      </g>
+    </svg>
+  </figure>
+  <p>Your 6502 emulator has the same check: a function that handles a write, with an <code>if</code> for addresses that aren't RAM. QEMU has that <code>if</code> too. Behind it is an emulated UART that sends each byte to your terminal.</p>
+  <aside class="side">The UART that QEMU emulates, the 16550, is a later version of the chip behind the serial port on the original IBM PC of 1981. Kernels still use it today because it's so simple to drive.</aside>
+  <p>This is called <b>memory-mapped I/O</b>, and every driver in this course uses it. The disk, the timer and the interrupt controller are all addresses where a load or store makes a device do something. It also means a bad pointer in a kernel can do much more than corrupt a variable. This board has an address that turns the machine off. We'll store to it in the next lesson.</p>
+
+  <h2 id="build">The build command, and where the code goes</h2>
+  <p>Now the long command. Most of it is needed because we're building for a different computer from the one we're on. Your Mac runs ARM instructions. <code>--target</code> asks for 32-bit RISC-V instead, with no operating system. <code>-march</code> and <code>-mabi</code> say exactly which RISC-V variant. <code>-nostdlib</code> says there's no C library to link with. <code>-fuse-ld=lld</code> picks a linker that can write this kind of file. They're all explained in <a href="../shelf/toolbox.html#clang">the toolbox</a>. Only one option is specific to <em>this</em> machine. To see which, build without it:</p>
+  <div class="cmd"><span>$LLVM/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -nostdlib -fuse-ld=lld -o lost.elf boot.S</span></div>
+  <div class="cmd"><span>qemu-system-riscv32 -machine virt -bios none -nographic -serial mon:stdio -kernel lost.elf</span></div>
+  <p>Nothing is printed. Quit, and check where the code ended up. <code>llvm-objdump -d</code> disassembles machine code back into readable instructions:</p>
+  <script type="text/x-code" data-lang="term" data-note="the first lines cut">
+    $ $LLVM/llvm-objdump -d lost.elf
+    000110d4 <_start>:
+       110d4: 100002b7     	lui	t0, 0x10000
+       110d8: 05800313     	li	t1, 0x58
+       110dc: 00628023     	sb	t1, 0x0(t0)
+  </script>
+  <aside class="side">Where did <code>lui</code> come from? <code>li</code> is a pseudo-instruction, and the assembler replaces it with whichever real instructions fit. 0x10000000 is too big for <code>addi</code>'s 12-bit constant, but <code>lui</code> sets the top 20 bits of a register, which is exactly what 0x10000000 needs.</aside>
+  <p>Our three instructions are there, unchanged, at address 0x110d4. That's a normal address for a program that an operating system loads. But on this board there's no RAM at 0x110d4, and no operating system to load it. When this board starts, the CPU ends up at <b>0x80000000</b> and runs whatever is there. <code>-Ttext=0x80000000</code> tells the linker to put our code at that address, and QEMU copies it there before the machine starts. (<code>-Wl,</code> just means “pass this option to the linker”.)</p>
+  <p>Why that address, and what sends the CPU there? The next two lessons answer that. You can delete <code>lost.elf</code>.</p>
+
+  <h2 id="hang">What happens after the last instruction</h2>
+  <p>Our kernel prints its letter, and then the file ends. What does the CPU do next? It doesn't know the file ended. It just fetches the next address.</p>
+  <p>We can check. Start <code>kernel.elf</code> again. When the X appears, press <kbd>Ctrl</kbd>+<kbd>A</kbd>, let go, and press <kbd>C</kbd>. That opens QEMU's <b>monitor</b>, a console for inspecting the machine while it runs:</p>
+  <script type="text/x-code" data-lang="out" data-tag="QEMU monitor" data-note="the rest cut">
+    (qemu) info registers
+    CPU#0
+     V      =   0
+     pc       00000000
+  </script>
+  <p>The program counter is 0. Our code never jumped there, and the board has no memory there. After our three instructions, the CPU kept running whatever bytes came next, and ended up at 0. In <a href="reset.html">lesson 0.3</a> we'll follow it step by step. The point for now: a kernel has nothing to return to, so it must never reach the end of its code. Type <code>quit</code>, and add a loop at the end:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="add at the end" data-weave="append">
+hang:
+    j    hang               # nobody to return to, so stay here
+  </script>
+  <p>This instruction jumps to itself, so the CPU stays on it. Build again (press the up arrow to get the command back) and look at the registers again:</p>
+  <script type="text/x-code" data-lang="out" data-tag="QEMU monitor" data-note="the rest cut">
+    (qemu) info registers
+    CPU#0
+     V      =   0
+     pc       8000000c
+  </script>
+  <p>From outside, nothing changed: an X, then nothing. But inside, <code>pc</code> is 8000000c, the address of our <code>hang</code> loop, instead of 0. You'll use the monitor to check this kind of thing many times in this course.</p>
+
+  <section class="task" data-id="ch0-task" data-check="ch0">
+    <h3>Check your kernel</h3>
+    <p>A script builds a copy of your kernel, boots it, and checks what it prints on the serial port. Run it from the course folder:</p>
+    <div class="cmd"><span>cd ..</span></div>
+    <div class="cmd"><span>python3 check.py ch0</span></div>
+    <details class="solution"><summary>The whole kernel, for comparison</summary>
+      <script type="text/x-code" data-lang="asm" data-title="os/boot.S">
+# boot.S: the first code of ours that the machine runs.
+
+    .text
+    .globl _start
+
+_start:
+    li   t0, 0x10000000     # the serial port
+    li   t1, 'X'
+    sb   t1, 0(t0)          # a byte stored there gets sent
+
+hang:
+    j    hang               # nobody to return to, so stay here
+      </script>
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <p>Make it print your name, and then the X. How many instructions does each extra letter cost? By Chapter 1 you'll want a better way.</p>
+      <details class="answer"><summary>Answer</summary><p>Two: an <code>li</code> for the letter and an <code>sb</code>. The address is still in <code>t0</code> from the first time. For a new line, use <code>'\n'</code> like any other character.</p></details></li>
+    <p>Swap the registers in the store, so it reads <code>sb t0, 0(t1)</code>. It still builds. What does that line do now, and what does the monitor say about where the CPU is?</p>
+      <details class="answer"><summary>Answer</summary><p>It stores the low byte of 0x10000000, which is 0, at address 0x58, the character code of X. Nothing is at that address, so the CPU raises an error, and <code>pc</code> is 0 again. The <code>hang</code> loop doesn't help, because the CPU never reaches it.</p></details></li>
+  </ol>
+
+  <section class="design-note">
+    <h2 id="design-note">Design note: why not a print instruction?</h2>
+    <p>Intel's processors have had a separate way to reach devices since the 8080: special instructions, <code>in</code> and <code>out</code>, with their own address space that has nothing to do with memory. That's clean. Memory is memory, devices are devices, and the instruction tells you which one the programmer meant.</p>
+    <p>Memory-mapped I/O gives that up. In return, the CPU designers never have to think about devices. Someone can design a new device, give it some unused addresses, and ordinary loads and stores will drive it, from any language with pointers. That's a very good trade, and even on x86 nearly every modern device works this way.</p>
+    <p>The cost is that <code>*p = 1</code> no longer tells you what it does. It doesn't tell the compiler either. The compiler assumes memory behaves like memory, and it will delete a store it thinks has no effect. That will cause us a bug in Chapter 2. I still think RISC-V chose well. Just remember today's X whenever a line of C in this kernel looks too simple to matter.</p>
+  </section>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

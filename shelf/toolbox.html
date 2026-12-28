@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The toolbox · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="shelf-tools">
+<div class="layout">
+<main class="lesson toolbox">
+  <p class="eyebrow">The shelf</p>
+  <h1>The toolbox</h1>
+  <p class="lede">Every tool the course uses, and every flag we pass to it, with what it does and why we need it. Lessons give each one a line or two where it matters and link here for the rest. Versions are the ones on the course's Mac in December 2026.</p>
+
+  <h2 id="brew">Homebrew: getting the tools</h2>
+  <div class="cmd"><span>brew install llvm lld qemu</span></div>
+  <ul>
+    <li><b>llvm</b> (21.1.5): clang and the LLVM tools. Homebrew marks it <b>keg-only</b>: it's installed in <code>/opt/homebrew/opt/llvm/bin</code> but not put on your <code>PATH</code>, because macOS already has its own <code>clang</code> and Homebrew won't shadow it. That's why the course writes <code>$LLVM/clang</code>, with <code>export LLVM=/opt/homebrew/opt/llvm/bin</code> in your <code>~/.zshrc</code>.</li>
+    <li><b>lld</b> (21.1.5): the LLVM linker, a separate Homebrew package. It installs <code>ld.lld</code> into <code>/opt/homebrew/bin</code>, which is on your <code>PATH</code>.</li>
+    <li><b>qemu</b> (10.2.2): the emulator. It pulls in <code>dtc</code> as a dependency.</li>
+  </ul>
+  <p>To check that each one answers (your versions may be newer; addresses in disassembly can then shift a little):</p>
+  <script type="text/x-code" data-lang="term" data-tag="Terminal">
+    $ $LLVM/clang --version
+    Homebrew clang version 21.1.5
+    Target: arm64-apple-darwin27.2.0
+    Thread model: posix
+    InstalledDir: /opt/homebrew/Cellar/llvm/21.1.5/bin
+    Configuration file: /opt/homebrew/etc/clang/arm64-apple-darwin.cfg
+    $ ld.lld --version
+    Homebrew LLD 21.1.5 (compatible with GNU linkers)
+    $ qemu-system-riscv32 --version
+    QEMU emulator version 10.2.2
+    Copyright (c) 2003-2025 Fabrice Bellard and the QEMU Project developers
+  </script>
+  <p><code>Target: arm64-apple-darwin…</code> is only clang's default, your Mac. <code>--target</code> overrides it on each command.</p>
+
+  <h2 id="clang">clang: the C compiler and assembler</h2>
+  <p>LLVM's C compiler. One <code>clang</code> binary can generate code for 45 CPU families (<code>llc --version</code> lists them); you choose with <code>--target</code>. It also assembles <code>.S</code> files with its built-in assembler and drives the linker. Apple's <code>/usr/bin/clang</code> is built without RISC-V: it fails with <code>unable to create target: 'No available targets are compatible with triple "riscv32-unknown-unknown-elf"'</code>. Always use <code>$LLVM/clang</code>.</p>
+  <p><b>Why one clang can do this and GCC can't.</b> LLVM is built in two halves: front ends turn source code into a common intermediate form, and <b>back ends</b> ("targets") turn that form into machine code for one CPU family. A normal build contains many back ends at once. GCC fixes its target when GCC itself is built, so a GCC for RISC-V is a separate program (Homebrew calls it <code>riscv64-elf-gcc</code>) with its own assembler and linker. It works, but it's a second toolchain to keep in step.</p>
+  <h3 id="triple">The target triple: <code>riscv32-unknown-elf</code></h3>
+  <p>A <b>triple</b> names the machine you're compiling for: <i>architecture</i>-<i>vendor</i>-<i>operating system</i>(-<i>environment</i>). <code>riscv32</code> is the CPU family and width. <code>unknown</code> is the vendor, nobody in particular (your Mac's is <code>apple</code>). <code>elf</code> means no operating system, just standard ELF files. Clang fills in the missing field, which is why its messages say <code>riscv32-unknown-unknown-elf</code>. By comparison, <code>riscv64-unknown-linux-gnu</code> means "for Linux, with the GNU C library".</p>
+  <h3 id="march">The instruction set: <code>-march=rv32ima_zicsr</code></h3>
+  <p>RISC-V is modular: a small mandatory base plus optional <b>extensions</b>, each named by a letter or a <code>Z</code>-name. The string lists what the compiler may use.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Piece</th><th>Means</th><th>Why we want it</th></tr>
+    <tr><td><code>rv32</code></td><td>32-bit base</td><td>Registers, addresses and <code>int</code> are all 32 bits: one size to keep in your head.</td></tr>
+    <tr><td><code>i</code></td><td>Base integer instructions</td><td>Mandatory: add, load, store, branch, jump. About 40 instructions.</td></tr>
+    <tr><td><code>m</code></td><td>Multiply and divide</td><td>Without it, every <code>*</code>, <code>/</code> and <code>%</code> in C becomes a call to a helper function you'd have to supply (Chapter 3).</td></tr>
+    <tr><td><code>a</code></td><td>Atomic instructions</td><td>Read, modify and write memory in one indivisible step. Needed for locks (Chapters 9 to 11).</td></tr>
+    <tr><td><code>zicsr</code></td><td>CSR instructions</td><td>The only way to reach the CPU's control registers (<a href="../ch0/reset.html#csr">lesson 0.3</a>). They were split out of <code>i</code> in 2019, so we ask for them by name.</td></tr>
+  </table></div>
+  <p>Two common extensions are left out on purpose. <code>c</code> (compressed) adds 16-bit forms of common instructions: smaller code, but instructions then come in two sizes, which makes disassembly harder to read. QEMU's CPU supports it; we don't generate it. <code>f</code> and <code>d</code> add floating point, which a kernel doesn't need and which would mean 32 more registers to save on every switch between programs.</p>
+  <h3 id="mabi">Sizes and registers: <code>-mabi=ilp32</code></h3>
+  <p>The <b>ABI</b> (application binary interface) is the agreement that lets separately compiled code work together: how big the types are and which registers carry arguments. <code>ilp32</code> means <b>i</b>nt, <b>l</b>ong and <b>p</b>ointer are <b>32</b> bits, with no arguments passed in floating-point registers (we left those out). Chapter 1 covers the register side.</p>
+  <h3 id="asm-files">Assembly files: <code>.S</code> and the directives</h3>
+  <p>A capital <code>.S</code> means "assembly that goes through the C preprocessor first", so <code>#define</code> and <code>#include</code> work. Lines that start with a dot are <b>directives</b>: they instruct the assembler and produce no instructions. <code>.text</code> puts what follows in the code section. <code>.globl NAME</code> makes a label visible to the linker. A <b>label</b> (<code>name:</code>) names the address of whatever comes next and takes no space.</p>
+  <h3 id="clang-flags">Every clang flag in the course</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Flag</th><th>What it does</th><th>Why we use it</th></tr>
+    <tr><td><code>--target=riscv32-unknown-elf</code></td><td>Generate code for this <b>target triple</b>: CPU <code>riscv32</code>, vendor <code>unknown</code>, no OS, ELF output.</td><td>Your Mac is arm64; the kernel isn't. <a href="#triple">Decoded above.</a></td></tr>
+    <tr><td><code>-march=rv32ima_zicsr</code></td><td>Which instruction-set extensions may be used: base integer (I), multiply/divide (M), atomics (A), CSR instructions (Zicsr).</td><td>Exactly what we use, all of which QEMU's CPU has. <a href="#march">Piece by piece above.</a> Without M, division becomes calls to <code>__udivsi3</code> (Chapter 3).</td></tr>
+    <tr><td><code>-mabi=ilp32</code></td><td>The calling convention: <code>int</code>, <code>long</code> and pointers are 32 bits; no floating-point registers for arguments.</td><td>Must match across every file linked together.</td></tr>
+    <tr id="ffreestanding"><td><code>-ffreestanding</code></td><td>No hosted environment: <code>__STDC_HOSTED__</code> is 0, <code>main</code> isn't special, library functions aren't assumed to behave as the standard says, and loops aren't turned into <code>memset</code>/<code>memcpy</code> calls.</td><td>A kernel has no libc. Struct copies and array initialisers may still call <code>memcpy</code>/<code>memset</code>, so the kernel defines them (Chapter 3).</td></tr>
+    <tr><td><code>-nostdlib</code></td><td>Link without libc, the start-up files (<code>crt0.o</code>) or compiler helper libraries.</td><td>Without it, linking fails: <code>cannot open crt0.o</code>, a missing <code>libclang_rt.builtins.a</code>, <code>unable to find library -lc</code>. <code>crt0.o</code> is the start-up code that normally calls <code>main</code>; a kernel writes its own.</td></tr>
+    <tr><td><code>-fuse-ld=lld</code></td><td>Link with <code>ld.lld</code> instead of the system linker.</td><td>Apple's <code>ld</code> only handles Mach-O; it failed with <code>ld: unknown options: -Bstatic</code>.</td></tr>
+    <tr><td><code>-Wl,option</code></td><td>Pass <code>option</code> to the linker; commas become spaces (<code>-Wl,-T,kernel.ld</code> passes <code>-T kernel.ld</code>).</td><td>For linker-only options.</td></tr>
+    <tr><td><code>-Wl,-Ttext=0x80000000</code></td><td>Linker: place <code>.text</code> at this address.</td><td><a href="../ch0/index.html#build">Lesson 0.1</a>, before we had a linker script. Without it, code landed at 0x110d4 and nothing ran.</td></tr>
+    <tr><td><code>-Wl,-T,kernel.ld</code></td><td>Linker: use this linker script for the whole layout.</td><td>Chapter 2 onwards.</td></tr>
+    <tr><td><code>-o FILE</code></td><td>Write the output to FILE. <code>-o -</code> means the terminal (standard output).</td><td>Everywhere.</td></tr>
+    <tr><td><code>-c</code></td><td>Compile or assemble to an object file (<code>.o</code>) and stop: no linking.</td><td>The Makefile compiles each file separately, then links. Chapter 2.</td></tr>
+    <tr><td><code>-S</code></td><td>Compile to assembly source (<code>.s</code>) and stop.</td><td>Reading compiler output. Chapter 1.</td></tr>
+    <tr><td><code>-O0</code>, <code>-O2</code></td><td>Optimisation level: none, or the usual full set.</td><td>Kernels build at <code>-O2</code>. <code>-O0</code> for experiments where every variable must survive.</td></tr>
+    <tr><td><code>-g</code></td><td>Include debugging information (<code>.debug_*</code> sections): which instruction came from which line.</td><td>For <code>llvm-objdump -S</code> and debuggers. Not loaded into memory.</td></tr>
+    <tr><td><code>-Wall -Wextra</code></td><td>Turn on most warnings.</td><td>In a kernel, a warning is often a crash you haven't had yet.</td></tr>
+    <tr><td><code>-dM -E</code></td><td>Run only the preprocessor and print every predefined macro.</td><td>Asking clang what it thinks of the target: <code>__CHAR_UNSIGNED__ 1</code>, <code>__SIZEOF_POINTER__ 4</code>.</td></tr>
+    <tr><td><code>--version</code></td><td>Print the version and the default target.</td><td>Checking which clang you're running.</td></tr>
+  </table></div>
+
+  <h2 id="lld">ld.lld: the linker</h2>
+  <p>The compiler turns each source file into an object file in which many addresses are still blank. The linker combines object files into one program: lays out the sections at their addresses, resolves every symbol (a <code>call kmain</code> in <code>boot.o</code> finds <code>kmain</code> in <code>kmain.o</code>), fills in relocations, and writes the ELF file. You never run it directly: clang calls it when given <code>-fuse-ld=lld</code>. It also <b>relaxes</b> code: a <code>call</code> (two instructions) to a nearby function becomes a single <code>jal</code>. Its errors you'll meet: <code>undefined symbol: memcpy</code> (Chapter 3) and <code>cannot find entry symbol _start; not setting start address</code> (a warning you get when the <code>.globl</code> is missing). Linker scripts: Chapter 2.</p>
+
+  <h2 id="objdump">llvm-objdump: look inside object files</h2>
+  <p>In <code>$LLVM</code>. Apple's <code>/usr/bin/objdump</code> lacks RISC-V (<code>can't find target: unable to get target for 'riscv32--'</code>).</p>
+  <div class="table-wrap"><table>
+    <tr><th>Flag</th><th>What it does</th></tr>
+    <tr><td><code>-d</code></td><td>Disassemble executable sections: address, encoding, instruction. <code>make dump</code> runs this.</td></tr>
+    <tr><td><code>-S</code></td><td>Disassemble with the C source lines interleaved (needs <code>-g</code>).</td></tr>
+    <tr><td><code>-r</code></td><td>Show relocations: the blanks the linker will fill in.</td></tr>
+    <tr><td><code>-s</code></td><td>Dump the full contents of sections in hex and ASCII.</td></tr>
+    <tr><td><code>-j NAME</code></td><td>Only this section (repeatable): <code>-s -j .data -j .rodata</code>.</td></tr>
+    <tr><td><code>-M no-aliases</code></td><td>Show real instructions instead of pseudo-instructions: <code>addi a0, zero, 5</code> instead of <code>li a0, 5</code>. How the <a href="isa.html">instruction shelf</a> shows expansions.</td></tr>
+    <tr><td><code>--no-show-raw-insn</code></td><td>Leave out the hex encodings, for narrower listings.</td></tr>
+  </table></div>
+
+  <h2 id="readelf">llvm-readelf: the structure of an ELF file</h2>
+  <div class="table-wrap"><table>
+    <tr><th>Flag</th><th>What it shows</th></tr>
+    <tr><td><code>-h</code></td><td>The ELF header: class (32-bit), machine (RISC-V), entry point.</td></tr>
+    <tr><td><code>-S</code></td><td>Section headers: name, type (<code>PROGBITS</code>, <code>NOBITS</code>…), address, file offset, size, flags (<code>A</code> allocated, <code>W</code> writable, <code>X</code> executable).</td></tr>
+    <tr><td><code>-l</code></td><td>Program headers (segments): what a loader copies where. Plus the section-to-segment mapping.</td></tr>
+    <tr><td><code>-s</code></td><td>The symbol table: value (address or offset), size, type, binding, section index, name.</td></tr>
+  </table></div>
+  <p>See the <a href="elf.html">ELF shelf page</a> for what all of this means.</p>
+
+  <h2 id="qemu">QEMU: the machine</h2>
+  <p>An open-source machine emulator, started by Fabrice Bellard in 2003. <code>qemu-system-riscv32</code> emulates a whole 32-bit RISC-V computer: CPU, RAM, ROM, UART, timer, interrupt controller, disks. We use its <code>virt</code> board, a machine that exists only in QEMU and is made of standard, well-documented parts (a 16550 UART, virtio devices, the usual RISC-V interrupt controllers).</p>
+  <p><b>Why it's fast.</b> A simple emulator decodes one instruction at a time. QEMU's engine, <b>TCG</b> (Tiny Code Generator), takes a run of guest instructions, a <b>translation block</b>, translates it into ARM code the first time it's reached, and runs the translated code directly every later time.</p>
+  <p><b>Why we don't write our own.</b> A RISC-V CPU interpreter takes a weekend; Chapter 1's stepper is one. The years go into everything around it: interrupt controllers, virtio disks, a debugger interface, speed.</p>
+  <h3 id="virt-map">The full memory map of <code>virt</code></h3>
+  <p>From <code>info mtree -f</code> on QEMU 10.2.2 with default options. <a href="../ch0/map.html">Lesson 0.2</a> reads it from the live machine.</p>
+  <div class="memmap">
+    <div class="r rom"><span class="a">0x00001000–0x0000ffff</span><span class="n">Reset ROM</span><span>The CPU starts at 0x1000. Six instructions and a few words of data (<a href="#reset-rom">below</a>).</span></div>
+    <div class="r dev"><span class="a">0x00100000–0x00100fff</span><span class="n">Test device</span><span>"sifive.test": store the word 0x5555 and QEMU powers off. Chapter 3's check ends its runs this way.</span></div>
+    <div class="r dev"><span class="a">0x00101000–0x00101023</span><span class="n">Clock</span><span>"goldfish_rtc": the time of day.</span></div>
+    <div class="r dev"><span class="a">0x02000000–0x0200bfff</span><span class="n">CLINT</span><span>Core-local interruptor: software interrupts between harts (from 0x2000000) and the timer (<code>mtimecmp</code> from 0x2004000, <code>mtime</code> at 0x200bff8). Chapter 5.</span></div>
+    <div class="r dev"><span class="a">0x0c000000–0x0c5fffff</span><span class="n">PLIC</span><span>Platform-level interrupt controller: routes interrupts from devices to harts. Chapter 12.</span></div>
+    <div class="r dev"><span class="a">0x10000000–0x10000007</span><span class="n">UART</span><span>An NS16550A serial port: eight one-byte registers. Chapter 2.</span></div>
+    <div class="r dev"><span class="a">0x10001000–0x100081ff</span><span class="n">virtio-mmio ×8</span><span>One slot every 0x1000 bytes, for virtio devices such as disks. Chapter 13.</span></div>
+    <div class="r dev"><span class="a">0x10100000–0x10100017</span><span class="n">fw_cfg</span><span>QEMU's own channel for passing settings to firmware. Not used here.</span></div>
+    <div class="r rom"><span class="a">0x20000000–0x23ffffff</span><span class="n">Flash ×2</span><span>Two 32 MiB flash chips, normally for firmware. Not used here.</span></div>
+    <div class="r dev"><span class="a">0x30000000–0x7fffffff</span><span class="n">PCI Express</span><span>Configuration space and a window for PCI devices (with a small I/O window at 0x3000000). Not used here.</span></div>
+    <div class="r ram"><span class="a">0x80000000–0x87ffffff</span><span class="n">RAM</span><span>128 MiB by default; <code>-m</code> changes the size, never the start.</span></div>
+    <div class="r gap"><span class="a">everything else</span><span class="n">nothing</span><span>An access here raises an access fault. Including address 0.</span></div>
+  </div>
+  <p><b>CLINT or ACLINT?</b> Most RISC-V material says "the CLINT". QEMU 10 models it as an <b>ACLINT</b>, a newer specification that splits it in two: <code>aclint.swi</code> and <code>aclint.mtimer</code>. The registers are at the same addresses and the device tree still calls it <code>sifive,clint0</code>, so code written for the CLINT works unchanged.</p>
+  <h3 id="reset-rom">The data in the reset ROM</h3>
+  <p>The ROM's six instructions (<a href="../ch0/reset.html#rom">lesson 0.3</a>) are followed by data. 0x1018: the address to jump to. 0x1020: the device tree's address. From 0x1028: a record called <code>fw_dynamic_info</code>, which starts with the bytes <code>4f 53 42 49</code> ("OSBI") and tells the OpenSBI firmware what to boot next. The ROM passes its address in <code>a2</code>. With <code>-bios none</code> nobody reads it.</p>
+  <h3 id="qemu-flags">Every QEMU flag in the course</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Flag</th><th>What it does</th></tr>
+    <tr><td><code>-machine virt</code></td><td>Emulate the <code>virt</code> board (memory map in Chapter 0).</td></tr>
+    <tr><td><code>-machine virt,dumpdtb=virt.dtb</code></td><td>Write the board's device tree to a file and exit, instead of running.</td></tr>
+    <tr><td><code>-bios none</code></td><td>No firmware: the reset ROM jumps straight to 0x80000000, in machine mode. (The default loads OpenSBI there, which then starts a kernel in a less privileged mode. Leave this flag out and a kernel built for 0x80000000 collides with it: <code>Some ROM regions are overlapping</code>.)</td></tr>
+    <tr><td><code>-kernel kernel.elf</code></td><td>Load this ELF file's segments into memory before starting.</td></tr>
+    <tr><td><code>-nographic</code></td><td>No window: the serial port and monitor use your terminal, which QEMU switches to raw mode. That's why <kbd>Ctrl</kbd>+<kbd>C</kbd> goes to the guest and doesn't stop QEMU.</td></tr>
+    <tr><td><code>-serial mon:stdio</code></td><td>Connect the UART to your terminal, with the monitor multiplexed in: <kbd>Ctrl</kbd>+<kbd>A</kbd> <kbd>X</kbd> quits, <kbd>Ctrl</kbd>+<kbd>A</kbd> <kbd>C</kbd> switches to the monitor.</td></tr>
+    <tr><td><code>-serial stdio</code></td><td>The UART on standard input/output, with no monitor: every byte, Ctrl-A included, goes to the guest. What <code>check.py</code> uses.</td></tr>
+    <tr><td><code>-display none</code>, <code>-monitor none</code></td><td>No window, no monitor (<code>check.py</code>).</td></tr>
+    <tr><td><code>-smp N</code></td><td>N harts (CPU cores). Default 1.</td></tr>
+    <tr><td><code>-m SIZE</code></td><td>RAM size. Default 128 MiB: 0x80000000 to 0x87ffffff.</td></tr>
+    <tr><td><code>-S</code></td><td>Start with the CPU paused, before its first instruction. <code>c</code> in the monitor lets it go.</td></tr>
+    <tr id="in-asm"><td><code>-d in_asm</code></td><td>Log each block of guest instructions the first time QEMU translates it. A loop therefore appears once, however often it runs. QEMU ends a block early after a CSR instruction, because it can change the CPU's state. An access to a device must be the last thing in its block, so when QEMU finds one in the middle it translates that instruction again by itself, and the log shows it twice.</td></tr>
+    <tr><td><code>-d int</code></td><td>Log every trap: cause, <code>epc</code>, <code>tval</code>. A kernel stuck in a trap loop fills this log at tens of megabytes a second, so quit quickly.</td></tr>
+    <tr><td><code>-D FILE</code></td><td>Write <code>-d</code> logs to FILE instead of the terminal.</td></tr>
+    <tr><td><code>-device loader,file=F,addr=A</code></td><td>Copy file F into memory at address A before starting.</td></tr>
+  </table></div>
+  <h3 id="qemu-monitor">The monitor</h3>
+  <p>A command prompt, <code>(qemu)</code>, for inspecting and controlling the machine. Reach it with <kbd>Ctrl</kbd>+<kbd>A</kbd> <kbd>C</kbd> under <code>-serial mon:stdio</code> (the same keys switch back), or run QEMU with <code>-monitor stdio</code>.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Command</th><th>What it does</th></tr>
+    <tr><td><code>info registers</code></td><td>Every register of the current hart, including <code>pc</code> and the CSRs.</td></tr>
+    <tr><td><code>info mtree -f</code></td><td>The memory map: which device answers at which addresses (<code>-f</code>: the flattened view the CPU sees).</td></tr>
+    <tr><td><code>info cpus</code></td><td>Every hart and its <code>pc</code>; <code>cpu N</code> selects which hart <code>info registers</code> shows.</td></tr>
+    <tr><td><code>xp /Nfx ADDR</code></td><td>Examine physical memory: N units of size <code>b</code> (byte), <code>h</code> (16 bits) or <code>w</code> (32 bits), in hex. <code>xp /12wx 0x1000</code> dumps the reset ROM. It can read device registers too; ask for one register at a time, at its own width.</td></tr>
+    <tr><td><code>quit</code></td><td>Stop QEMU.</td></tr>
+  </table></div>
+
+  <h2 id="dtc">dtc: the device tree compiler</h2>
+  <p>A <b>device tree</b> is a description of a board's hardware that a kernel reads at boot, so that it needn't hard-code addresses. <code>dtc</code> converts between its text form (<code>.dts</code>) and its binary form (<code>.dtb</code>, "device tree blob"). We run it backwards, to read the tree QEMU builds for <code>virt</code>. It's installed along with QEMU (1.7.2 here; if yours is missing, <code>brew install dtc</code>).</p>
+  <script type="text/x-code" data-lang="term" data-tag="Terminal">
+    $ qemu-system-riscv32 -machine virt,dumpdtb=virt.dtb -bios none -nographic
+    $ dtc -I dtb -O dts virt.dtb -o virt.dts
+  </script>
+  <p>The first command builds the board, writes <code>virt.dtb</code> (5,036 bytes here) and exits without running anything. The second turns it into 215 lines of text. Three entries:</p>
+  <script type="text/x-code" data-lang="out" data-tag="virt.dts" data-title="excerpts">
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0x00 0x80000000 0x00 0x8000000>;
+    };
+
+    serial@10000000 {
+        interrupts = <0x0a>;
+        interrupt-parent = <0x03>;
+        clock-frequency = "", "8@";
+        reg = <0x00 0x10000000 0x00 0x100>;
+        compatible = "ns16550a";
+    };
+
+    chosen {
+        stdout-path = "/soc/serial@10000000";
+        ...
+    };
+  </script>
+  <p><code>reg</code> is an address and a size, each written as two 32-bit numbers (high half, low half): RAM starts at 0x80000000 and is 0x8000000 bytes, 128 MiB. <code>compatible</code> says which driver fits. <code>chosen</code> says which UART to use as the console. The odd <code>clock-frequency = "", "8@"</code> is really the number 0x00384000 (3,686,400 Hz, a classic UART clock). The binary form doesn't record types, the four bytes happen to look like text, and <code>dtc</code> guessed wrong. A binary tree always starts with the bytes <code>d0 0d fe ed</code>.</p>
+
+  <h2 id="make">make: rebuild what changed</h2>
+  <p>Reads a <code>Makefile</code> of rules ("target: prerequisites", then Tab-indented commands) and runs only the commands whose target is older than a prerequisite. macOS ships GNU Make 3.81 (2006) at <code>/usr/bin/make</code>; it compares times in whole seconds, so a file changed within the same second as the last build looks up to date (<code>make clean</code> fixes it; Homebrew's <code>gmake</code> is 4.x and doesn't have the quirk).</p>
+  <div class="table-wrap"><table>
+    <tr><th>Piece</th><th>Meaning</th></tr>
+    <tr><td><code>VAR := value</code>, <code>VAR ?= value</code></td><td>Set now; set only if not already set (environment or command line).</td></tr>
+    <tr><td><code>$(VAR)</code></td><td>The variable's value.</td></tr>
+    <tr><td><code>$@</code>, <code>$&lt;</code>, <code>$^</code></td><td>Automatic variables: the target, the first prerequisite, all prerequisites.</td></tr>
+    <tr><td><code>%.o: %.c</code></td><td>A pattern rule: how to make any <code>X.o</code> from <code>X.c</code>.</td></tr>
+    <tr><td><code>$(wildcard *.c)</code>, <code>$(patsubst a,b,list)</code></td><td>Files matching a pattern; rewrite each word of a list.</td></tr>
+    <tr><td><code>.PHONY: run</code></td><td>These targets aren't files.</td></tr>
+    <tr><td><code>make VAR=value</code></td><td>Override a variable for one run, e.g. <code>make run QEMUFLAGS="… -smp 4"</code>.</td></tr>
+  </table></div>
+  <p>The course Makefile's targets: <code>make</code> (build <code>kernel.elf</code>), <code>make run</code>, <code>make dump</code>, <code>make clean</code>. Written line by line in <a href="../ch2/make.html">lesson 2.4</a>.</p>
+
+  <h2 id="check">check.py: the chapter checks</h2>
+  <p>In the course folder; standard-library Python only.</p>
+  <script type="text/x-code" data-lang="term" data-tag="Terminal">
+    $ python3 check.py ch0                  # os/boot.S prints X
+    $ python3 check.py ch0-reset            # still one X, on four harts
+    $ python3 check.py ch1-calls            # also ch1-stack, ch1-convention, ch1-cc
+    $ python3 check.py ch2                  # banner, then echo (two harts)
+    $ python3 check.py ch3-strings          # memset, memcpy, memmove, memcmp, strlen
+    $ python3 check.py ch3                  # kprintf, with a supplied test kmain
+    $ python3 check.py ch3 --show-test      # print that test kmain.c (also ch3-strings)
+    $ python3 check.py ch2 --dir solutions/ch2
+  </script>
+  <p>What it does, in order: copies your folder (default <code>os/</code>) to a temporary folder so nothing of yours is touched; builds it there (the clang command from Chapters 0 and 1, or <code>make kernel.elf</code>); for <code>ch3-strings</code> and <code>ch3</code>, first replaces <code>kmain.c</code> with its own test; boots it with <code>qemu-system-riscv32 -machine virt -bios none -display none -monitor none -serial stdio -kernel kernel.elf</code>; sends the chapter's input bytes to the UART; reads the output for a few seconds (or until the test kernel powers QEMU off); and compares byte for byte. On a difference it shows the first differing line with <code>\r</code> and <code>\n</code> made visible, and a hint for that case. Set <code>LLVM</code> in your environment if your LLVM isn't in <code>/opt/homebrew/opt/llvm/bin</code>.</p>
+
+  <h2 id="rvsim">The stepper (in the browser)</h2>
+  <p>The stepper in <a href="../ch1/stack.html">lesson 1.2</a> and on <a href="assembly.html">the assembly shelf page</a> is an RV32IM simulator written in JavaScript for this course (<code>assets/rvsim.js</code>). It assembles what you type (with the same pseudo-instructions as clang, <code>.data</code>, <code>.word</code> and <code>.asciz</code>), shows each instruction's encoding and expansion, and runs it at 0x80000000 like QEMU does, with <code>sp</code> at the top of its 64 KiB of RAM. <b>Step</b> runs one instruction, <b>Back</b> undoes one, <b>Run</b> goes until exit, <b>Reset</b> starts again; the panels show registers, the stack, memory and output. It provides a pretend OS through <code>ecall</code>: with <code>a7</code> = 1 print <code>a0</code> as a number, 4 print the string at <code>a0</code>, 11 print the character in <code>a0</code>, 10 exit. Exercises check registers and output when your program exits. Your kernel has no such services: in QEMU, printing means the UART. The stepper in lesson 1.2 runs your own kernel code, so it has a pretend UART at 0x10000000 as well, and stops when the code reaches a jump to itself.</p>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

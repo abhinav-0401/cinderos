@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kprintf · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch3-printf">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 3 · Lesson 5</p>
+  <h1>kprintf</h1>
+  <p class="lede">The last pieces of <code>kprintf</code>: field widths, padding with spaces or zeros, and <code>%p</code> for addresses. Then the kernel uses it to print where its own parts are in memory.</p>
+  <p class="minutes">About 40 minutes.</p>
+
+  <h2 id="widths">Widths</h2>
+  <p>A kernel prints a lot of numbers in columns: addresses, sizes, register dumps. Columns line up only if each number takes the same space. <code>%5d</code> means “at least 5 characters”, padded with spaces on the left. <code>%08x</code> pads with zeros, so <code>0xbeef</code> prints as <code>0000beef</code>. <code>%-5d</code> pads on the right instead. Run the chapter's check to see where we are:</p>
+  <div class="cmd"><span>python3 check.py ch3</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="the part that matters">
+  ✓ line 14: 13 [ffffffff]\r\n
+  ✗ line 15:
+      expected: 14 [0000beef]\r\n
+      got:      14 [%08x]\r\n
+      first difference at byte 5 of the line
+  </script>
+  <p>Our <code>switch</code> sees <code>0</code> where it expects a letter, so the <code>default</code> case prints <code>%0</code> as it is. Then <code>8x</code> comes out as plain text.</p>
+  <p>Between the <code>%</code> and the letter, a conversion can have <b>flags</b> and a <b>width</b>. We read the flags first, right after <code>p++</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="in kprintf, after p++, add 13 lines" data-weave="in" data-dim="1,16">
+        p++;
+
+        /* flags */
+        bool left = false, zero = false;
+        for (;; p++) {
+            if (*p == '-')
+                left = true;
+            else if (*p == '0')
+                zero = true;
+            else
+                break;
+        }
+        if (left)
+            zero = false;              /* "%-05d" pads with spaces, on the right */
+
+        char buf[16];                  /* 32 bits in base 8 or more, with room to spare */
+  </script>
+  <p>The loop takes any number of <code>-</code> and <code>0</code> characters, in any order, and stops at the first other one. If both are given, <code>-</code> wins. Zeros on the right would change the number: 42 would read as 42000. <code>bool</code> needs its header:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="add 1 line" data-weave="in" data-dim="1,3">
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>   /* NULL */
+  </script>
+  <p>Then the width, a decimal number:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="after the flags, add 7 lines" data-weave="in" data-dim="1,2,10">
+        if (left)
+            zero = false;              /* "%-05d" pads with spaces, on the right */
+
+        /* width */
+        int width = 0;
+        while (*p >= '0' && *p <= '9') {
+            width = width * 10 + (*p - '0');
+            p++;
+        }
+
+  </script>
+  <p>This reads digits left to right, the opposite of last lesson. Each new digit multiplies what we have by 10 and adds itself, so <code>"12"</code> gives 1, then 12. <code>*p - '0'</code> is the digit's value, because <code>'0'</code> to <code>'9'</code> are consecutive in ASCII.</p>
+
+  <h2 id="padding">Padding</h2>
+  <p><code>emit_field</code> already prints a prefix and a body. Now it pads them to a width. Give it three more parameters:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="replace the comment and the first line of emit_field" data-weave="in" data-cut="2" data-dim="1,2,8,9">
+    return p;
+}
+
+/* Print prefix (like "-" or "0x"), then the len bytes of body,
+   padded to width characters. */
+static void emit_field(const char *prefix, const char *body, int len,
+                       int width, bool left, bool zero)
+{
+    int prefix_len = 0;
+  </script>
+  <p>The padding is whatever the width has left over after the prefix and the body. There are three places it can go:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="in emit_field, add 9 lines" data-weave="in" data-dim="1,7,8,11,12,15">
+        prefix_len++;
+
+    int pad = width - prefix_len - len;
+
+    if (!left && !zero)
+        put_repeated(' ', pad);        /* spaces go first */
+    for (int i = 0; i < prefix_len; i++)
+        uart_putc(prefix[i]);
+    if (!left && zero)
+        put_repeated('0', pad);        /* zeros go after the sign or 0x */
+    for (int i = 0; i < len; i++)
+        uart_putc(body[i]);
+    if (left)
+        put_repeated(' ', pad);        /* with -, spaces go last */
+}
+  </script>
+  <p>Spaces go before the prefix: <code>%5d</code> of -42 is <code>␣␣-42</code>. Zeros go after it: <code>%05d</code> of -42 is <code>-0042</code>, not <code>00-42</code>. That's why the sign is a separate prefix and not part of the digits. The helper is one loop:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="before emit_field, add 6 lines" data-weave="in" data-dim="1,2,10">
+    return p;
+}
+
+static void put_repeated(char c, int count)
+{
+    while (count-- > 0)
+        uart_putc(c);
+}
+
+/* Print prefix (like "-" or "0x"), then the len bytes of body,
+  </script>
+  <p>When the value is wider than the width, <code>pad</code> is negative and <code>put_repeated</code> prints nothing. So <code>%2d</code> of 12345 prints all five digits. A width is a minimum, never a cut.</p>
+
+  <h2 id="calls">Every conversion through emit_field</h2>
+  <p>Now each case passes its width and flags along. <code>%c</code> and <code>%s</code> go through <code>emit_field</code> too, so they can be padded. They pass <code>false</code> for <code>zero</code>: zeros make no sense in front of a word. First <code>%c</code>, which becomes a one-byte body:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="replace case 'c'" data-weave="in" data-cut="2" data-dim="1,5,7">
+        switch (*p) {
+        case 'c': {
+            char c = (char)va_arg(ap, int);   /* a char arrives as an int */
+            emit_field("", &c, 1, width, left, false);
+            break;
+        }
+        case 's': {
+  </script>
+  <p><code>%s</code> needs the string's length before it prints, to work out the padding:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="in case 's', replace 2 lines" data-weave="in" data-cut="2" data-dim="1,2,7">
+            if (s == NULL)
+                s = "(null)";
+            int len = 0;
+            while (s[len] != '\0')
+                len++;
+            emit_field("", s, len, width, left, false);
+            break;
+  </script>
+  <p>The three number cases pass their flags as they are:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="in case 'd', replace 1 line" data-weave="in" data-cut="1" data-dim="1,3">
+            digits = format_unsigned(magnitude, 10, end);
+            emit_field(v < 0 ? "-" : "", digits, end - digits, width, left, zero);
+            break;
+  </script>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="in cases 'u' and 'x', replace 2 lines" data-weave="in" data-cut="2" data-dim="1,2,4,5,6,8">
+        case 'u':
+            digits = format_unsigned(va_arg(ap, unsigned int), 10, end);
+            emit_field("", digits, end - digits, width, left, zero);
+            break;
+        case 'x':
+            digits = format_unsigned(va_arg(ap, unsigned int), 16, end);
+            emit_field("", digits, end - digits, width, left, zero);
+            break;
+  </script>
+  <p>Run the check again. It should get as far as line 34.</p>
+
+  <h2 id="p">%p</h2>
+  <p>Line 34 is <code>%p</code>, a pointer. The kernel prints addresses all the time, and they're easier to compare when they all have the same shape. So our <code>%p</code> always prints <code>0x</code> and all 8 hex digits: <code>0x00001234</code>, never <code>0x1234</code>. Add it after <code>%x</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="after case 'x', add 9 lines" data-weave="in" data-dim="1,2,3,13">
+            digits = format_unsigned(va_arg(ap, unsigned int), 16, end);
+            emit_field("", digits, end - digits, width, left, zero);
+            break;
+        case 'p': {
+            /* always 0x and all 8 digits, so addresses line up */
+            unsigned int v = (unsigned int)va_arg(ap, void *);
+            digits = format_unsigned(v, 16, end);
+            while (end - digits < 8)
+                *--digits = '0';
+            emit_field("0x", digits, end - digits, width, left, false);
+            break;
+        }
+        case '%':
+  </script>
+  <p>On RV32 a pointer and an <code>unsigned int</code> are both 4 bytes, so the cast keeps every bit. The <code>while</code> adds leading zeros in front of the digits, in the same buffer.</p>
+
+  <h2 id="end">A format that ends too soon</h2>
+  <p>One more case. If the format ends in the middle of a conversion, like <code>"50%"</code> or <code>"%-5"</code>, <code>p</code> is on the zero byte at the end when the <code>switch</code> runs. The <code>default</code> case would print that zero byte, and then the <code>for</code> loop's <code>p++</code> would step past the end of the string. Catch it before <code>default</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-note="before default, add 6 lines" data-weave="in" data-dim="1,2,9">
+            uart_putc('%');
+            break;
+        case '\0':
+            /* the format ended inside a conversion: print what we skipped */
+            while (start < p)
+                uart_putc(*start++);
+            p--;                       /* so the for loop sees the '\0' and stops */
+            break;
+        default:
+  </script>
+  <p>It prints everything from the <code>%</code> up to the end, as it was written. Then it steps <code>p</code> back one, so the loop's <code>p++</code> lands on the zero byte again, and the loop's test ends it.</p>
+
+  <h2 id="layout">The kernel prints its own layout</h2>
+  <p>Time to use it. <code>kernel.ld</code> defines <code>__bss_start</code>, <code>__bss_end</code> and <code>__stack_top</code>, and <code>_start</code> is a label in <code>boot.S</code>. C can see all four. A linker symbol is a name for an address, with nothing stored there. So we declare each one as an array of unknown size, because in C the name of an array is its address:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-note="before kmain, add 3 lines" data-weave="in" data-dim="1,2,6">
+#include "uart.h"
+
+/* from kernel.ld and boot.S: only their addresses mean anything */
+extern char _start[], __bss_start[], __bss_end[], __stack_top[];
+
+void kmain(void)
+  </script>
+  <p>Declared as <code>extern int __bss_start;</code> instead, the name would mean the <code>int</code> stored at that address, and C would read memory there. That's a classic linker-symbol bug. Now print them after the banner:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-note="in kmain, add 5 lines" data-weave="in" data-dim="1,7">
+    kprintf("CinderOS booted. Type and I will echo.\n");
+    kprintf("kernel   %p..%p (%u bytes)\n", _start, __bss_end,
+            (unsigned int)(__bss_end - _start));
+    kprintf("bss      %p..%p\n", __bss_start, __bss_end);
+    kprintf("stack    top at %p\n", __stack_top);
+
+    for (;;) {
+  </script>
+  <p>Subtracting two <code>char</code> pointers gives the distance between them in bytes. <code>make run</code>:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+CinderOS booted. Type and I will echo.
+kernel   0x80000000..0x80000970 (2416 bytes)
+bss      0x80000970..0x80000970
+stack    top at 0x80004970
+  </script>
+  <p>The kernel is 2,416 bytes, from <code>_start</code> to the end of <code>.bss</code>. <code>.bss</code> is empty: the kernel has no global variables any more, so <code>__bss_start</code> and <code>__bss_end</code> are the same address. The stack comes right after. 0x80000970 is already a multiple of 16, so the top is 0x80000970 + 0x4000 = 0x80004970.</p>
+  <p>That's Chapter 3. The kernel boots into C, owns its layout, and can say exactly what it's doing, in numbers. Chapter 4 makes it survive its own mistakes: when the CPU hits a bad instruction or a bad address, the kernel will catch it and print a report with <code>kprintf</code>.</p>
+
+  <section class="task" data-id="ch3-printf-task" data-check="ch3">
+    <h3>Check the whole chapter</h3>
+    <p>The test prints 41 lines of <code>kprintf</code> cases, from widths and <code>INT_MIN</code> to <code>NULL</code> strings and <code>%q</code>, then runs the string tests again. As in lesson 3.4, it builds with <code>-O0</code> and then <code>-O2</code>:</p>
+    <div class="cmd"><span>python3 check.py ch3</span></div>
+    <details class="solution"><summary>kprintf.c and kmain.c, for comparison</summary>
+<!--FILES ch3: kprintf.c kmain.c-->
+      <script type="text/x-code" data-lang="c" data-title="os/kprintf.c" data-src="ch3/kprintf.c">
+/* kprintf.c: formatted output, from nothing but uart_putc. */
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>   /* NULL */
+#include "kprintf.h"
+#include "uart.h"
+
+/* Write the digits of value in base backwards, ending just before end.
+   Return a pointer to the first digit. */
+static char *format_unsigned(unsigned int value, unsigned int base, char *end)
+{
+    const char *digits = "0123456789abcdef";
+    char *p = end;
+    do {
+        *--p = digits[value % base];   /* the lowest digit comes first */
+        value /= base;
+    } while (value != 0);              /* do-while, so 0 still gets one digit */
+    return p;
+}
+
+static void put_repeated(char c, int count)
+{
+    while (count-- > 0)
+        uart_putc(c);
+}
+
+/* Print prefix (like "-" or "0x"), then the len bytes of body,
+   padded to width characters. */
+static void emit_field(const char *prefix, const char *body, int len,
+                       int width, bool left, bool zero)
+{
+    int prefix_len = 0;
+    while (prefix[prefix_len] != '\0')
+        prefix_len++;
+
+    int pad = width - prefix_len - len;
+
+    if (!left && !zero)
+        put_repeated(' ', pad);        /* spaces go first */
+    for (int i = 0; i < prefix_len; i++)
+        uart_putc(prefix[i]);
+    if (!left && zero)
+        put_repeated('0', pad);        /* zeros go after the sign or 0x */
+    for (int i = 0; i < len; i++)
+        uart_putc(body[i]);
+    if (left)
+        put_repeated(' ', pad);        /* with -, spaces go last */
+}
+
+void kprintf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+
+    for (const char *p = fmt; *p != '\0'; p++) {
+        if (*p != '%') {
+            uart_putc(*p);
+            continue;
+        }
+        const char *start = p;         /* the '%', for unknown conversions */
+        p++;
+
+        /* flags */
+        bool left = false, zero = false;
+        for (;; p++) {
+            if (*p == '-')
+                left = true;
+            else if (*p == '0')
+                zero = true;
+            else
+                break;
+        }
+        if (left)
+            zero = false;              /* "%-05d" pads with spaces, on the right */
+
+        /* width */
+        int width = 0;
+        while (*p >= '0' && *p <= '9') {
+            width = width * 10 + (*p - '0');
+            p++;
+        }
+
+        char buf[16];                  /* 32 bits in base 8 or more, with room to spare */
+        char *end = buf + sizeof buf;
+        char *digits;
+
+        switch (*p) {
+        case 'c': {
+            char c = (char)va_arg(ap, int);   /* a char arrives as an int */
+            emit_field("", &c, 1, width, left, false);
+            break;
+        }
+        case 's': {
+            const char *s = va_arg(ap, const char *);
+            if (s == NULL)
+                s = "(null)";
+            int len = 0;
+            while (s[len] != '\0')
+                len++;
+            emit_field("", s, len, width, left, false);
+            break;
+        }
+        case 'd': {
+            int v = va_arg(ap, int);
+            /* -INT_MIN doesn't fit in an int, but in unsigned arithmetic
+               0u - (unsigned int)INT_MIN is exactly 2147483648. */
+            unsigned int magnitude = v < 0 ? 0u - (unsigned int)v : (unsigned int)v;
+            digits = format_unsigned(magnitude, 10, end);
+            emit_field(v < 0 ? "-" : "", digits, end - digits, width, left, zero);
+            break;
+        }
+        case 'u':
+            digits = format_unsigned(va_arg(ap, unsigned int), 10, end);
+            emit_field("", digits, end - digits, width, left, zero);
+            break;
+        case 'x':
+            digits = format_unsigned(va_arg(ap, unsigned int), 16, end);
+            emit_field("", digits, end - digits, width, left, zero);
+            break;
+        case 'p': {
+            /* always 0x and all 8 digits, so addresses line up */
+            unsigned int v = (unsigned int)va_arg(ap, void *);
+            digits = format_unsigned(v, 16, end);
+            while (end - digits < 8)
+                *--digits = '0';
+            emit_field("0x", digits, end - digits, width, left, false);
+            break;
+        }
+        case '%':
+            uart_putc('%');
+            break;
+        case '\0':
+            /* the format ended inside a conversion: print what we skipped */
+            while (start < p)
+                uart_putc(*start++);
+            p--;                       /* so the for loop sees the '\0' and stops */
+            break;
+        default:
+            /* an unknown conversion: print it as it is, so the mistake shows */
+            while (start <= p)
+                uart_putc(*start++);
+            break;
+        }
+    }
+
+    va_end(ap);
+}
+      </script>
+      <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-src="ch3/kmain.c">
+/* kmain.c: the kernel's C code starts here. */
+#include "kprintf.h"
+#include "uart.h"
+
+/* from kernel.ld and boot.S: only their addresses mean anything */
+extern char _start[], __bss_start[], __bss_end[], __stack_top[];
+
+void kmain(void)
+{
+    kprintf("CinderOS booted. Type and I will echo.\n");
+    kprintf("kernel   %p..%p (%u bytes)\n", _start, __bss_end,
+            (unsigned int)(__bss_end - _start));
+    kprintf("bss      %p..%p\n", __bss_start, __bss_end);
+    kprintf("stack    top at %p\n", __stack_top);
+
+    for (;;) {
+        int c = uart_getc();
+        if (c < 0)
+            continue;               /* nothing typed yet: ask again */
+        if (c == '\r')
+            uart_putc('\n');        /* Return sends '\r': start a new line */
+        else
+            uart_putc((char)c);
+    }
+}
+      </script>
+<!--/FILES-->
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Real <code>printf</code> lets the width come from an argument: <code>%*d</code> takes an <code>int</code> width, then the value. Add it. Where in the parsing does it go?</p>
+      <details class="answer"><summary>Answer</summary><p>In the width part: if <code>*p == '*'</code>, set <code>width = va_arg(ap, int)</code> and step past the <code>*</code>; otherwise read digits as now. The width argument comes before the value, so it has to be fetched first, and the flags loop is already done by then. Real <code>printf</code> also treats a negative <code>*</code> width as the <code>-</code> flag.</p></details></li>
+    <li><p>Print the stack pointer from C. Declare <code>char here;</code> in <code>kmain</code> and print <code>&amp;here</code> with <code>%p</code>. How far below <code>__stack_top</code> is it, and why?</p>
+      <details class="answer"><summary>Answer</summary><p>In my build, 9 bytes below: <code>__stack_top</code> was 0x80004990 and <code>&amp;here</code> was 0x80004987. (Adding the lines moved the kernel's end, so <code>__stack_top</code> moved too.) <code>_start</code> calls <code>kmain</code> with <code>sp</code> at <code>__stack_top</code>. <code>kmain</code>'s prologue moves <code>sp</code> down 16 bytes and saves <code>ra</code> and <code>s0</code> in the top 8 of them. <code>here</code> gets the byte just below those, at <code>7(sp)</code>. The exact number depends on what clang keeps in the frame.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>There and back · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/rvsim.css">
+</head>
+<body data-root=".." data-lesson="pre-calls">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter −1 · Lesson 2</p>
+  <h1>There and back</h1>
+  <p class="lede">Our loop becomes a function, and a second function calls it. The second function then can't return to its caller. We fix that with a stack, and end up with exactly the code clang writes.</p>
+  <p class="minutes">About 35 minutes, again with nothing to install.</p>
+
+  <p>We have a loop that fills memory with zeros. Right now it only works on <code>junk</code>, because that address is written into the loop. A kernel clears memory often: its own variables once at boot, and later every page it gives to a program. We don't want a copy of the loop for each one. We want a function.</p>
+  <p>Assembly has no functions. It has jumps and registers, plus a set of rules that everyone follows. Those are enough to make functions, and C is built on them. We need to answer three questions. How does a function get its arguments? How does it get back to its caller? Which registers may it change?</p>
+
+  <h2 id="call">Calling wipe</h2>
+  <p>We start with the caller, because it shows what we want:</p>
+  <script type="text/x-code" data-lang="asm">
+    la   a0, junk
+    la   a1, junk_end
+    call wipe
+
+done:
+    j    done
+  </script>
+  <p>That answers the first question. Arguments go in <code>a0</code>, <code>a1</code> and so on up to <code>a7</code>, in order. The hardware doesn't require this. It's a rule, and every C compiler for RISC-V follows it.</p>
+  <p>The function is the loop you already have. It uses <code>a0</code> and <code>a1</code> instead of <code>t0</code> and <code>t1</code>, and ends with <code>ret</code>:</p>
+  <script type="text/x-code" data-lang="asm">
+wipe:                       # a0: p   a1: end
+    bgeu a0, a1, wipe_done
+    sw   zero, 0(a0)
+    addi a0, a0, 4
+    j    wipe
+wipe_done:
+    ret
+  </script>
+  <p>Change the program below into that. It starts with the old loop. Put the caller first, because the machine starts running at the top.</p>
+  <div class="rvsim" data-id="pre-call" data-show="regs,memory,output" data-uart data-mem="8192" data-check='{"regs":{"ra":2147483672},"mem":{"0x80001000":[0,0,0,0,3405691582]}}'>
+    <script type="text/plain">
+          la   t0, junk
+          la   t1, junk_end
+
+      wipe:
+          bgeu t0, t1, done
+          sw   zero, 0(t0)
+          addi t0, t0, 4
+          j    wipe
+
+      done:
+          j    done
+          .data
+      junk:
+          .word 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef
+      junk_end:
+          .word 0xcafebabe        # somebody else's. Hands off
+    </script>
+  </div>
+  <p>Now press <b>Reset</b> and step through slowly, watching <code>ra</code>. <code>call</code> does two things. It jumps to <code>wipe</code>, and it writes the address of the instruction <em>after</em> the <code>call</code> into <code>ra</code>, the “return address” register. <code>ret</code> jumps to the address in <code>ra</code>. That answers the second question, and it's the whole mechanism. The CPU has no idea it's inside a function. It just saves an address, jumps, and later jumps back to the saved address.</p>
+
+  <h2 id="clear">A function that calls a function</h2>
+  <p><code>wipe</code> takes an end address. Usually we'll have a count of words instead. So we write a second function, <code>clear</code>, that works out the end address and then calls <code>wipe</code>. In C:</p>
+  <script type="text/x-code" data-lang="c" data-title="what we want">
+void clear(unsigned *p, int n)
+{
+    wipe(p, p + n);
+}
+  </script>
+  <p><code>p</code> arrives in <code>a0</code>, which is where <code>wipe</code> wants it, so we leave it there. <code>p + n</code> has to be in bytes, so we multiply <code>n</code> by 4. That's a shift left by 2:</p>
+  <script type="text/x-code" data-lang="asm" data-note="add after wipe">
+clear:                      # a0: p   a1: how many words
+    slli a1, a1, 2          # words to bytes
+    add  a1, a0, a1         # end = p + n
+    call wipe
+    ret
+  </script>
+  <p>And the caller passes the number of words:</p>
+  <script type="text/x-code" data-lang="asm" data-note="replace 3 lines">
+    la   a0, junk
+    li   a1, 4              # four words
+    call clear
+  </script>
+  <p>Make both changes and press <b>Run</b>.</p>
+  <div class="rvsim" data-id="pre-clear" data-show="regs,memory,output" data-uart data-mem="8192">
+    <script type="text/plain">
+          la   a0, junk
+          la   a1, junk_end
+          call wipe
+
+      done:
+          j    done
+
+      wipe:                       # a0: p   a1: end
+          bgeu a0, a1, wipe_done
+          sw   zero, 0(a0)
+          addi a0, a0, 4
+          j    wipe
+      wipe_done:
+          ret
+          .data
+      junk:
+          .word 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef
+      junk_end:
+          .word 0xcafebabe        # somebody else's. Hands off
+    </script>
+  </div>
+  <p>The memory is clear and <code>cafebabe</code> is unchanged. That looks finished. But the machine stopped after 100,000 steps, and it isn't at <code>done</code>. The highlighted line is the last <code>ret</code>, the one in <code>clear</code>. Press <b>Step</b> and it stays on that line.</p>
+  <p>There is only one <code>ra</code>. When the caller ran <code>call clear</code>, <code>ra</code> got the address of <code>done</code>. Then <code>clear</code> ran <code>call wipe</code>, which overwrote <code>ra</code> with the address of the next instruction: <code>clear</code>'s <code>ret</code>. So <code>wipe</code> returns correctly to that <code>ret</code>. But now that <code>ret</code> jumps to the address in <code>ra</code>, which is its own address. It jumps to itself for ever.</p>
+  <aside class="side">A function that doesn't call any other function, like <code>wipe</code>, is called a <em>leaf</em>. A leaf never overwrites its own <code>ra</code>, so it doesn't need to save it.</aside>
+
+  <h2 id="stack">The stack</h2>
+  <p>So <code>clear</code> must save <code>ra</code> somewhere before it calls <code>wipe</code>. Another register won't work, because the function it calls might use that register too. And <code>clear</code>'s own caller has the same problem with its <code>ra</code>. So the saved value has to go in memory, and every call that hasn't returned yet needs its own piece of memory.</p>
+  <p>That sounds hard to manage, but calls always finish in reverse order. If <code>a</code> calls <code>b</code> and <code>b</code> calls <code>c</code>, then <code>c</code> returns first, then <code>b</code>, then <code>a</code>. The last function to take memory is always the first to give it back. So we keep it all in one region, with one pointer marking the boundary between used and free. Taking memory moves the pointer one way, and giving it back moves it the other way. That region is the <b>stack</b>. The pointer is the register <code>sp</code>, the stack pointer.</p>
+  <figure class="sketch">
+    <svg viewBox="0 0 640 226" role="img" aria-label="The stack before, during and after clear runs. During the call sp is 16 bytes lower, and the saved ra is in the space between.">
+      <g class="ink">
+        <path d="M40 40 C82 37 124 42 166 39 M40 40 C43 88 37 138 41 186 M166 39 C163 88 169 136 165 186"/>
+        <path d="M258 40 C300 37 342 42 384 39 M258 40 C261 88 255 138 259 186 M384 39 C381 88 387 136 383 186"/>
+        <path d="M476 40 C518 37 560 42 602 39 M476 40 C479 88 473 138 477 186 M602 39 C599 88 605 136 601 186"/>
+        <path d="M259 104 C300 101 344 106 383 103"/>
+        <path d="M204 40 C194 41 182 39 172 40 M180 33 C177 35 174 38 171 40 C174 43 177 45 181 48"/>
+        <path d="M426 104 C414 105 402 103 390 104 M398 97 C395 99 392 102 389 104 C392 107 395 109 399 112"/>
+        <path d="M444 40 C452 39 462 41 470 40 M462 33 C465 35 468 38 471 40 C468 43 465 45 461 48"/>
+      </g>
+      <g>
+        <text class="small" x="218" y="45">sp</text><text class="small" x="440" y="109">sp</text><text class="small" x="430" y="45">sp</text>
+        <text class="small hot" x="321" y="78">clear's ra</text>
+        <text class="small dim" x="103" y="128">free</text><text class="small dim" x="321" y="150">free</text><text class="small dim" x="539" y="128">free</text>
+        <text class="small" x="103" y="214">before</text><text class="small" x="321" y="214">inside clear</text><text class="small" x="539" y="214">after</text>
+      </g>
+    </svg>
+  </figure>
+  <p>The stack grows downwards, towards lower addresses, so taking memory means subtracting from <code>sp</code>. We add two instructions at the start of <code>clear</code> and two at the end that undo them:</p>
+  <script type="text/x-code" data-lang="asm" data-note="add 4 lines to clear" data-dim="1,5-7,11">
+clear:                      # a0: p   a1: how many words
+    addi sp, sp, -16        # take 16 bytes
+    sw   ra, 12(sp)         # wipe's call is about to overwrite it
+
+    slli a1, a1, 2          # words to bytes
+    add  a1, a0, a1         # end = p + n
+    call wipe
+
+    lw   ra, 12(sp)
+    addi sp, sp, 16         # give them back
+    ret
+  </script>
+  <p>Those 16 bytes are <code>clear</code>'s <b>stack frame</b>. We only use four of them. The rule is that <code>sp</code> always moves in multiples of 16, so that a value of any size can be aligned inside the frame. The two instructions at the start are the <b>prologue</b>, and the two at the end are the <b>epilogue</b>. You'll see them in almost every function.</p>
+  <div class="rvsim" data-id="pre-frame" data-show="regs,stack,output" data-uart data-mem="8192" data-check='{"regs":{"sp":2147491840,"ra":2147483668},"mem":{"0x80001000":[0,0,0,0,3405691582]}}'>
+    <script type="text/plain">
+          la   a0, junk
+          li   a1, 4              # four words
+          call clear
+      done:
+          j    done
+
+      wipe:                       # a0: p   a1: end
+          bgeu a0, a1, wipe_done
+          sw   zero, 0(a0)
+          addi a0, a0, 4
+          j    wipe
+      wipe_done:
+          ret
+
+      clear:                      # a0: p   a1: how many words
+          slli a1, a1, 2          # words to bytes
+          add  a1, a0, a1         # end = p + n
+          call wipe
+          ret
+          .data
+      junk:
+          .word 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef
+      junk_end:
+          .word 0xcafebabe        # somebody else's. Hands off
+    </script>
+  </div>
+  <p>This time it ends at <code>done</code>. Step through once and watch the stack panel. The frame appears, <code>ra</code> is stored in it, <code>call wipe</code> overwrites the register, and the epilogue loads the old value back before <code>ret</code>.</p>
+  <aside class="side">This page's machine sets <code>sp</code> to the top of its memory before your program starts. Real hardware doesn't. In Chapter 1 our kernel crashes because of that.</aside>
+
+  <h2 id="return">Returning a value</h2>
+  <p>Functions return values, and the rule is that the result goes in <code>a0</code>. Let's make <code>clear</code> return the <code>p</code> it was given, as C's <code>memset</code> does. <code>p</code> arrived in <code>a0</code>, so maybe it's already there?</p>
+  <p>Look at <code>a0</code> in the machine above, now that it has finished. It holds 80001010, but <code>junk</code> is at 80001000. <code>wipe</code> used <code>a0</code> as its moving pointer and left it at the end. It was allowed to. That brings us to the third question. The rules are:</p>
+  <ul>
+    <li>The <code>a</code> and <code>t</code> registers, and <code>ra</code>, can be changed by any function you call. Don't expect them to survive a call.</li>
+    <li>The <code>s</code> registers, and <code>sp</code>, must be unchanged when a function returns. A function may use an <code>s</code> register, but it must save the old value first and restore it before returning.</li>
+  </ul>
+  <p>So a value you need after a call goes in an <code>s</code> register. In return, you must save and restore the value your own caller had there. The frame has room for it:</p>
+  <script type="text/x-code" data-lang="asm" data-note="add 4 lines to clear" data-dim="1-3,7-9,12,14,15">
+clear:                      # a0: p   a1: how many words
+    addi sp, sp, -16        # take 16 bytes
+    sw   ra, 12(sp)         # wipe's call is about to overwrite it
+    sw   s0, 8(sp)          # somebody may be using it
+    mv   s0, a0             # p, for later
+
+    slli a1, a1, 2          # words to bytes
+    add  a1, a0, a1         # end = p + n
+    call wipe
+    mv   a0, s0             # return p
+
+    lw   ra, 12(sp)
+    lw   s0, 8(sp)
+    addi sp, sp, 16         # give them back
+    ret
+  </script>
+  <div class="rvsim" data-id="pre-return" data-show="regs,stack,output" data-uart data-mem="8192" data-check='{"regs":{"a0":2147487744,"sp":2147491840,"s0":0},"mem":{"0x80001000":[0,0,0,0,3405691582]}}'>
+    <script type="text/plain">
+          la   a0, junk
+          li   a1, 4              # four words
+          call clear
+      done:
+          j    done
+
+      wipe:                       # a0: p   a1: end
+          bgeu a0, a1, wipe_done
+          sw   zero, 0(a0)
+          addi a0, a0, 4
+          j    wipe
+      wipe_done:
+          ret
+
+      clear:                      # a0: p   a1: how many words
+          addi sp, sp, -16        # take 16 bytes
+          sw   ra, 12(sp)         # wipe's call is about to overwrite it
+
+          slli a1, a1, 2          # words to bytes
+          add  a1, a0, a1         # end = p + n
+          call wipe
+
+          lw   ra, 12(sp)
+          addi sp, sp, 16         # give them back
+          ret
+          .data
+      junk:
+          .word 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef
+      junk_end:
+          .word 0xcafebabe        # somebody else's. Hands off
+    </script>
+  </div>
+  <p><code>a0</code> comes back as 80001000, and <code>s0</code> has the same value it had before <code>clear</code> was called.</p>
+  <p>This set of rules is the <b>calling convention</b>. Because everyone follows it, code from two different compilers, or from a compiler and you, can call each other.</p>
+
+  <h2 id="clang">What clang writes</h2>
+  <p>Here's <code>clear</code> in C, now returning <code>p</code>, and the assembly clang produces:</p>
+  <script type="text/x-code" data-lang="c">
+unsigned *clear(unsigned *p, int n)
+{
+    wipe(p, p + n);
+    return p;
+}
+  </script>
+  <script type="text/x-code" data-lang="asm" data-title="clear, by clang -O2" data-note="directives cut">
+clear:
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    sw   s0, 8(sp)
+    mv   s0, a0
+    slli a1, a1, 2
+    add  a1, a0, a1
+    call wipe
+    mv   a0, s0
+    lw   ra, 12(sp)
+    lw   s0, 8(sp)
+    addi sp, sp, 16
+    ret
+  </script>
+  <p>Compare it with yours. It's the same twelve instructions in the same order. The only choice I made to match was which of the two <code>lw</code>s to write first. Once you follow the convention, there's almost nothing left to decide.</p>
+  <p>This also tells you how to read any compiled function. Skip the prologue and epilogue. The <code>s</code> registers hold values that must survive a call. Whatever goes into the <code>a</code> registers just before a <code>call</code> is the arguments, and <code>a0</code> just after it is the result. What's left is usually short.</p>
+  <p>Chapter 1 does all this again in the kernel, without this page's help: nobody sets up <code>sp</code>, and a lost return address jumps into real memory. You'll recognise what's happening. But first we need a kernel.</p>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>In the last machine, delete <code>addi sp, sp, 16</code> and run. It still ends at <code>done</code>, with the memory clear and the right answer in <code>a0</code>. What's wrong, and when would it matter?</p>
+      <details class="answer"><summary>Answer</summary><p><code>sp</code> comes back 16 too low, which is why the check fails. Each call would lose another 16 bytes, until the stack ran into other memory. Worse, if the caller had its own frame, it would load its saved <code>ra</code> from the wrong place, relative to the wrong <code>sp</code>, and return to a wrong address.</p></details></li>
+    <li><p>Make it fill memory with any value, not only zero: <code>fill(p, n, value)</code>. Where does the third argument arrive, and does it survive the trip through <code>clear</code> to the loop?</p>
+      <details class="answer"><summary>Answer</summary><p>It arrives in <code>a2</code>. <code>clear</code> never changes <code>a2</code>, so it's still there when <code>wipe</code> starts. The only change in the loop is <code>sw a2, 0(a0)</code>. Passing an argument straight through costs nothing.</p></details></li>
+    <li><p>What was this in C? There's one other function, <code>f</code>.</p>
+  <script type="text/x-code" data-lang="asm">
+g:
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    sw   s0, 8(sp)
+    mv   s0, a0
+    call f
+    add  a0, a0, s0
+    lw   ra, 12(sp)
+    lw   s0, 8(sp)
+    addi sp, sp, 16
+    ret
+  </script>
+      <details class="answer"><summary>Answer</summary><p><code>int g(int x) { return f(x) + x; }</code>. Without the prologue and epilogue, there are three lines. <code>x</code> is copied to <code>s0</code> because it's needed after the call. It's also still in <code>a0</code> when <code>f</code> is called, so it's the argument to <code>f</code> too. Finally the result of <code>f</code> and the saved <code>x</code> are added.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+<script src="../assets/rvsim.js"></script>
+</body>
+</html>

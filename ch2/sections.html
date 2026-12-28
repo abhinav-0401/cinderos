@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where variables live · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch2-sections">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 2 · Lesson 2</p>
+  <h1>Where variables live</h1>
+  <p class="lede">The kernel gets its first global variable: a counter of how many times <code>kmain</code> has started. After a reset it doesn't start at 0. We find out where each kind of variable is kept, and why this one needs <code>boot.S</code> to clear it.</p>
+  <p class="minutes">About 35 minutes.</p>
+
+  <h2 id="counter">A counter</h2>
+  <p>C promises that a global variable with no starting value begins at 0. Let's test that promise on our machine. Add a counter to <code>kmain.c</code>, and print it with <code>report</code> from lesson 1.4:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-note="replace 1 line, add 5" data-weave="in" data-cut="1" data-dim="1,4,9,10,12,14">
+/* kmain.c: the kernel's C code starts here. */
+
+/* in early.S and report.c */
+void puts(const char *text);
+void report(const char *name, unsigned int value);
+
+unsigned int starts;            /* how many times kmain has started */
+
+void kmain(void)
+{
+    starts++;
+    puts("CinderOS is running C.\n");
+    report("starts", starts);
+}
+  </script>
+  <aside class="side">The counter is here to show the problem. It stays until lesson 2.5, when <code>kmain</code> gets a real console.</aside>
+  <p>Build with the same command as last time, and run it:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+CinderOS is running C.
+starts: 00000001
+  </script>
+  <p>So far so good. Now reset the machine without quitting QEMU. Press Ctrl+A then C to open QEMU's monitor. Type <code>system_reset</code> and press Enter. Then type <code>system_reset</code> again. The kernel's output still appears while the monitor is open:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="Ctrl+A C, then system_reset">
+CinderOS is running C.
+starts: 00000001
+QEMU 10.2.2 monitor - type 'help' for more information
+(qemu) system_reset
+(qemu) CinderOS is running C.
+starts: 00000002
+system_reset
+(qemu) CinderOS is running C.
+starts: 00000003
+  </script>
+  <p>A reset sends the CPU back to the reset ROM at 0x1000, as if the power had just come on. But RAM keeps what was in it. <code>starts</code> still holds 1, then 2, so <code>starts++</code> makes 2, then 3. The variable never started at 0 after the first boot. It only looked right the first time because QEMU's RAM starts out full of zeros.</p>
+  <p>To see why, we need to know where <code>starts</code> is kept.</p>
+
+  <h2 id="sections">Sections</h2>
+  <p>The compiler sorts everything it makes into named groups called <b>sections</b>: one for code, one for constants, and so on. The linker places each section at an address. <a href="../shelf/toolbox.html#readelf"><code>llvm-readelf</code></a> lists them. <code>-S</code> asks for the section headers:</p>
+  <div class="cmd"><span>$LLVM/llvm-readelf -S kernel.elf</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="the first four rows">
+  [Nr] Name              Type            Address  Off    Size   ES Flg Lk Inf Al
+  [ 0]                   NULL            00000000 000000 000000 00      0   0  0
+  [ 1] .text             PROGBITS        80000000 001000 000158 00  AX  0   0  4
+  [ 2] .rodata           PROGBITS        80001158 001158 000022 01 AMS  0   0  1
+  [ 3] .bss              NOBITS          8000217c 00117c 000004 00  WA  0   0  4
+  </script>
+  <p>Three sections are loaded into memory. The <code>A</code> in the <code>Flg</code> column means “allocated”: it takes up memory while the kernel runs. <code>W</code> means writable, <code>X</code> executable.</p>
+  <ul>
+    <li><code>.text</code> is the code: <code>_start</code>, <code>puts</code>, <code>kmain</code> and the rest.</li>
+    <li><code>.rodata</code>, “read-only data”, holds the two strings: <code>"CinderOS is running C.\n"</code> and <code>"starts"</code>, plus the <code>": "</code> from <code>report.c</code>.</li>
+    <li><code>.bss</code> is 4 bytes, writable. That's <code>starts</code>.</li>
+  </ul>
+  <p><code>-s</code> lists the symbols. The <code>Ndx</code> column is the section number from the table above:</p>
+  <div class="cmd"><span>$LLVM/llvm-readelf -s kernel.elf | grep starts</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+    29: 8000217c     4 OBJECT  GLOBAL DEFAULT     3 starts
+  </script>
+  <p>Section 3: <code>starts</code> is in <code>.bss</code>, at that address. A global with no starting value always goes there. So does one set to <code>= 0</code>, because that means the same thing.</p>
+
+  <h2 id="data">Constants go in .rodata, not .data</h2>
+  <p>Look at the <code>Type</code> column. <code>.text</code> and <code>.rodata</code> are <code>PROGBITS</code>: their bytes are stored in the file. <code>.bss</code> is <code>NOBITS</code>: no bytes in the file at all. The file only says “4 bytes of zeros go at this address”.</p>
+  <p>There's a fourth kind of section, <code>.data</code>, and it's often mistaken for the place where constants go. Try it: give <code>starts</code> a starting value. Change its line to <code>unsigned int starts = 100;</code>, build, and list the sections again:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="with = 100">
+  [Nr] Name              Type            Address  Off    Size   ES Flg Lk Inf Al
+  [ 0]                   NULL            00000000 000000 000000 00      0   0  0
+  [ 1] .text             PROGBITS        80000000 001000 000158 00  AX  0   0  4
+  [ 2] .rodata           PROGBITS        80001158 001158 000022 01 AMS  0   0  1
+  [ 3] .data             PROGBITS        8000217c 00117c 000004 00  WA  0   0  4
+  </script>
+  <p><code>.bss</code> is gone and <code>.data</code> has appeared, with 4 bytes stored in the file. <code>-s</code> dumps a section's bytes and <code>-j</code> picks the section:</p>
+  <div class="cmd"><span>$LLVM/llvm-objdump -s -j .data kernel.elf</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="last two lines">
+Contents of section .data:
+ 8000217c 64000000                             d...
+  </script>
+  <p><code>64000000</code> is 100 (0x64), with its lowest byte first. So <code>.data</code> holds variables that start with a value and can change. The constants, our strings, were in <code>.rodata</code> all along. Reset this version a few times and it prints <code>starts: 00000065</code> every time: 101, because QEMU copies the file's bytes into RAM again on every reset, including the 100 in <code>.data</code>.</p>
+  <aside class="side">Keeping constants apart from variables pays off in Chapter 8. Paging can make <code>.rodata</code> read-only, so a stray write to a constant traps instead of changing it.</aside>
+  <p>Put the line back to <code>unsigned int starts;</code> before going on.</p>
+
+  <h2 id="nobits">Why .bss has no bytes in the file</h2>
+  <figure class="sketch">
+    <svg viewBox="0 0 640 250" role="img" aria-label="On the left, kernel.elf holds the bytes of .text and .rodata. On the right, RAM from 0x80000000 holds .text and .rodata, copied from the file, and then .bss, which the file only describes. Nothing writes the .bss bytes.">
+      <g class="ink">
+        <path d="M60 50 C110 47 160 52 210 49 C212 110 207 160 211 214 C160 217 110 211 61 215 C57 160 63 110 60 50Z"/>
+        <path d="M61 112 C110 109 160 114 210 111 M61 162 C110 159 160 164 210 161"/>
+        <path d="M400 50 C450 47 520 52 580 49 C582 110 577 170 581 214 C520 217 450 211 401 215 C397 170 403 110 400 50Z"/>
+        <path d="M401 112 C450 109 520 114 580 111 M401 162 C450 159 520 164 580 161"/>
+        <path d="M222 80 C280 76 340 84 390 80 M380 72 C384 75 388 78 391 80 C388 83 384 86 380 89"/>
+        <path d="M222 136 C280 132 340 140 390 136 M380 128 C384 131 388 134 391 136 C388 139 384 142 380 145"/>
+      </g>
+      <g>
+        <text class="small" x="135" y="36">kernel.elf</text><text class="small" x="490" y="36">RAM at 0x80000000</text>
+        <text class="small" x="135" y="86">.text</text><text class="small" x="135" y="141">.rodata</text>
+        <text class="small dim" x="135" y="186">“4 bytes of</text><text class="small dim" x="135" y="204">zeros here”</text>
+        <text class="small" x="490" y="86">.text</text><text class="small" x="490" y="141">.rodata</text>
+        <text class="small hot" x="490" y="186">.bss: starts</text><text class="small hot" x="490" y="204">whatever was there</text>
+        <text class="small" x="306" y="68">copied</text><text class="small" x="306" y="124">copied</text>
+        <text class="small dim" x="306" y="196">nothing</text>
+      </g>
+    </svg>
+  </figure>
+  <p>Storing zeros in the file would be a waste. A 4 KiB buffer would add 4 KiB of zeros to <code>kernel.elf</code> and tell us nothing new. So a program file records only where <code>.bss</code> is and how big. Someone has to write the zeros when the program starts.</p>
+  <p>On your Mac, the operating system's loader does it, before <code>main</code>. Here, QEMU copies the file's bytes into RAM and stops. Nothing writes <code>.bss</code>. That's the job the old Chapter 1 kernel never needed and this one does. It belongs in <code>boot.S</code>, before <code>call kmain</code>, because C code may read a global the moment it starts.</p>
+
+  <h2 id="zero">Zeroing .bss in boot.S</h2>
+  <p>We need the start and end addresses of <code>.bss</code>. The linker knows them, and lld defines two symbols for us by default: <code>__bss_start</code> at the start of <code>.bss</code>, and <code>_end</code> just after the last section. Our <code>.bss</code> is the last section, so <code>_end</code> is where it ends. Add the loop to <code>_start</code>:</p>
+  <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-note="in _start, add 9 lines" data-weave="in" data-dim="1,12">
+    li   sp, 0x80100000     # a stack, growing down from 1 MiB into RAM
+
+    la   t0, __bss_start    # zero .bss: C expects it
+    la   t1, _end
+zero_bss:
+    bgeu t0, t1, bss_done
+    sw   zero, 0(t0)
+    addi t0, t0, 4
+    j    zero_bss
+bss_done:
+
+    call kmain              # kmain shouldn't return, but if it does...
+  </script>
+  <p>If you did Chapter −1, this is the loop you wrote there, word for word: store a zero, move on 4 bytes, stop at the end. The test comes first, so an empty <code>.bss</code> stores nothing. <code class="i">bgeu</code> compares without a sign. Addresses here start with 8, so as signed numbers they'd be negative, and a signed compare could give the wrong answer.</p>
+  <p>The loop uses only <code>t0</code> and <code>t1</code>, and makes no calls, so it doesn't need the stack. Build, run, and reset twice:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="Ctrl+A C, then system_reset">
+CinderOS is running C.
+starts: 00000001
+QEMU 10.2.2 monitor - type 'help' for more information
+(qemu) system_reset
+(qemu) CinderOS is running C.
+starts: 00000001
+system_reset
+(qemu) CinderOS is running C.
+starts: 00000001
+  </script>
+  <p>Every boot now starts with <code>starts</code> at 0. The kernel works the same after a reset as after power-on.</p>
+  <p>We're relying on two names that lld made up, and on <code>.bss</code> being last. In lesson 2.3 we'll see one of them stop working, and replace both with names of our own.</p>
+
+  <section class="task" data-id="ch2-sections-task" data-check="ch2-sections">
+    <h3>Check it</h3>
+    <p>A check can't press Ctrl+A. Instead it fills <code>.bss</code> with the byte 0xab before the CPU starts, which is what old values after a reset look like. Then it expects <code>starts: 00000001</code>:</p>
+    <div class="cmd"><span>python3 check.py ch2-sections</span></div>
+    <details class="solution"><summary>Both changed files, for comparison</summary>
+<!--FILES ch2-sections: boot.S kmain.c-->
+      <script type="text/x-code" data-lang="asm" data-title="os/boot.S" data-src="ch2-sections/boot.S">
+# boot.S: the first code of ours that the machine runs.
+
+    .text
+    .globl _start
+
+_start:
+    csrr t0, mhartid        # which hart is this?
+    bnez t0, park           # only hart 0 goes on
+
+    li   sp, 0x80100000     # a stack, growing down from 1 MiB into RAM
+
+    la   t0, __bss_start    # zero .bss: C expects it
+    la   t1, _end
+zero_bss:
+    bgeu t0, t1, bss_done
+    sw   zero, 0(t0)
+    addi t0, t0, 4
+    j    zero_bss
+bss_done:
+
+    call kmain              # kmain shouldn't return, but if it does...
+
+park:                       # ...it comes here, like the other harts
+    wfi                     # sleep until an interrupt (none are on yet)
+    j    park
+      </script>
+      <script type="text/x-code" data-lang="c" data-title="os/kmain.c" data-src="ch2-sections/kmain.c">
+/* kmain.c: the kernel's C code starts here. */
+
+/* in early.S and report.c */
+void puts(const char *text);
+void report(const char *name, unsigned int value);
+
+unsigned int starts;            /* how many times kmain has started */
+
+void kmain(void)
+{
+    starts++;
+    puts("CinderOS is running C.\n");
+    report("starts", starts);
+}
+      </script>
+<!--/FILES-->
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Add <code>int big[1024];</code> to <code>kmain.c</code>. Before you build, predict how much <code>.bss</code> grows and how much <code>kernel.elf</code> grows on disk (<code>ls -l</code>). Then remove it.</p>
+      <details class="answer"><summary>Answer</summary><p><code>.bss</code> grows from 4 bytes to 0x1004, which is 4,100. The file grew by 20 bytes, from 5,828 to 5,848: the symbol table's entry for <code>big</code> and its name. The 4 KiB of zeros aren't stored.</p></details></li>
+    <li><p>A variable declared <code>static</code> inside a function keeps its value between calls. Add <code>static unsigned int calls;</code> inside <code>kmain</code> and use it. Which section is it in, and what is its name in the symbol table?</p>
+      <details class="answer"><summary>Answer</summary><p><code>.bss</code>, under the name <code>kmain.calls</code>, marked <code>LOCAL</code>. A static local is a global variable that only its function can name. It lives in the same sections as globals, so the zeroing loop covers it too.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>

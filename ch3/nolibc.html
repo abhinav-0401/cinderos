@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>No libc · CinderOS</title>
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-root=".." data-lesson="ch3">
+<div class="layout">
+<main class="lesson book">
+  <p class="eyebrow">Chapter 3 · Lesson 1</p>
+  <h1>No libc</h1>
+  <p class="lede">The kernel can't print a number, and <code>printf</code> isn't there to help. This lesson finds out what C still gives us with no library underneath, and catches clang calling two functions we never wrote. Then we write them.</p>
+  <p class="minutes">About 30 minutes.</p>
+
+  <p>This chapter builds <code>kprintf</code>, the kernel's own <code>printf</code>, which every later chapter uses to explain itself: “page fault at 0x80001234”, “process 3 exited”. It takes five lessons. The first two are about the C library, or rather its absence.</p>
+
+  <h2 id="stdio">There is no stdio.h</h2>
+  <p>The obvious move is <code>#include &lt;stdio.h&gt;</code>. Put that line at the top of <code>kmain.c</code> and run <code>make</code>:</p>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal">
+/opt/homebrew/opt/llvm/bin/clang --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 -ffreestanding -nostdlib -O2 -g -Wall -Wextra -c -o kmain.o kmain.c
+kmain.c:2:10: fatal error: 'stdio.h' file not found
+    2 | #include <stdio.h>
+      |          ^~~~~~~~~
+1 error generated.
+make: *** [kmain.o] Error 1
+  </script>
+  <p>Take the line out again. Homebrew's LLVM comes with a compiler, but no C library for RISC-V, so there's no <code>stdio.h</code> to find. A library made for some other system wouldn't help anyway. <code>printf</code> ends in a system call that asks the operating system to write the text. Here, the operating system is us.</p>
+  <p>The C standard planned for this. Since 1989 it has described two kinds of C. <b>Hosted</b> C has the whole library and starts at <code>main</code>. <b>Freestanding</b> C is for code with nothing underneath: kernels, firmware, the controller in a printer. It has only a few headers, and they hold types and macros, no code. That's why they work anywhere. We'll use <code>stddef.h</code> (<code>size_t</code>, <code>NULL</code>), <code>stdbool.h</code>, <code>stdarg.h</code> and <code>limits.h</code>. Clang supplies them. Everything else, we write.</p>
+  <aside class="side">That's what <code>-ffreestanding</code> in our Makefile says. It also stops clang assuming that a function called <code>puts</code> or <code>strlen</code> is the library's.</aside>
+
+  <h2 id="clang">Functions clang calls by itself</h2>
+  <p>Our first two library functions are <code>memset</code> and <code>memcpy</code>. Declare them in a new header, <code>os/kstring.h</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kstring.h" data-note="create new file" data-weave="new">
+#ifndef KSTRING_H
+#define KSTRING_H
+
+#include <stddef.h>   /* size_t */
+
+void  *memset(void *dst, int c, size_t n);
+void  *memcpy(void *dst, const void *src, size_t n);
+
+#endif
+  </script>
+  <p>These are the standard's names and arguments, exactly. Why these two first? The kernel doesn't call them yet. But clang does, without being asked. The check for this lesson shows it. It swaps your <code>kmain.c</code> for a test of its own, in a copy of your folder. Run it now, before <code>memset</code> and <code>memcpy</code> exist:</p>
+  <div class="cmd"><span>python3 check.py ch3-nolibc</span></div>
+  <script type="text/x-code" data-lang="out" data-tag="Terminal" data-note="the end of the output, paths cut">
+ld.lld: error: undefined symbol: memset
+>>> referenced by kmain.c:43
+>>>               kmain.o:(kmain)
+>>> referenced by kmain.c:45
+>>>               kmain.o:(kmain)
+>>> referenced by kmain.c:46
+>>>               kmain.o:(kmain)
+>>> referenced 1 more times
+
+ld.lld: error: undefined symbol: memcpy
+>>> referenced by kmain.c:46
+>>>               kmain.o:(kmain)
+>>> referenced by kmain.c:47
+>>>               kmain.o:(kmain)
+>>> referenced by kmain.c:37
+>>>               kmain.o:(kmain)
+clang: error: linker command failed with exit code 1 (use -v to see invocation)
+  </script>
+  <p>The test calls both functions itself, so the errors are no surprise. But it also has these two lines, which call nothing (<code>python3 check.py ch3-nolibc --show-test</code> prints the whole test):</p>
+  <script type="text/x-code" data-lang="c" data-title="the test's kmain.c" data-note="two lines of it">
+    struct record b = a;
+    unsigned int zeros[40] = { 0 };
+  </script>
+  <p>Here is what clang makes of the first one, with the kernel's flags and <code>-S</code>:</p>
+  <script type="text/x-code" data-lang="asm" data-title="struct record b = a, by clang" data-note="directives cut" data-numbers="false">
+	lui	a1, %hi(.L__const.kmain.a)
+	addi	a1, a1, %lo(.L__const.kmain.a)
+	mv	a0, sp
+	li	a2, 52
+	call	memcpy
+  </script>
+  <p><code>a</code> is set from constant values, so clang copies those values straight into <code>b</code>, which is at <code>sp</code>. The struct is 52 bytes, and clang copies it with <code>memcpy(sp, the constant, 52)</code>, the arguments in <code>a0</code>, <code>a1</code> and <code>a2</code>. Copying a large struct, or filling a large array with zeros, is a <code>memcpy</code> or <code>memset</code> call, even in freestanding C.</p>
+  <p>GCC's manual says so outright: freestanding code must still provide <code>memcpy</code>, <code>memmove</code>, <code>memset</code> and <code>memcmp</code>. Clang works the same way, as the test just showed. Our kernel will copy structs soon. The process table in Chapter 9 is an array of them.</p>
+
+  <h2 id="memset">memset</h2>
+  <p><code>memset(dst, c, n)</code> stores the byte <code>c</code> into <code>n</code> bytes, starting at <code>dst</code>, and returns <code>dst</code>. Create <code>os/kstring.c</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kstring.c" data-note="create new file" data-weave="new">
+/* kstring.c: the memory and string functions that C code expects to exist. */
+#include "kstring.h"
+
+void *memset(void *dst, int c, size_t n)
+{
+    unsigned char *d = dst;
+    while (n > 0) {
+        *d++ = (unsigned char)c;
+        n--;
+    }
+    return dst;
+}
+  </script>
+  <p>A <code>void *</code> can't be used to read or write: it has no size. Assigned to an <code>unsigned char *</code>, each <code>*d</code> is one byte. The standard says <code>c</code> is stored as an <code>unsigned char</code>, so only its low 8 bits count. The test comes before the store, so <code>n == 0</code> stores nothing.</p>
+  <aside class="side">You may read that clang turns a loop like this into a call to <code>memset</code>, so <code>memset</code> calls itself for ever. Old compilers did that. Clang 21 doesn't, as <code>make dump</code> shows below.</aside>
+
+  <h2 id="memcpy">memcpy</h2>
+  <p><code>memcpy(dst, src, n)</code> copies <code>n</code> bytes from <code>src</code> to <code>dst</code> and returns <code>dst</code>. Add it at the end of <code>kstring.c</code>:</p>
+  <script type="text/x-code" data-lang="c" data-title="os/kstring.c" data-note="add at the end" data-weave="append">
+void *memcpy(void *dst, const void *src, size_t n)
+{
+    unsigned char *d = dst;
+    const unsigned char *s = src;
+    while (n > 0) {
+        *d++ = *s++;
+        n--;
+    }
+    return dst;
+}
+  </script>
+  <p>The standard says the two areas must not overlap, and that's the caller's promise to keep. So <code>memcpy</code> doesn't check. The next lesson meets the case where they do overlap.</p>
+  <p>One byte at a time is slow next to copying whole words. But words have to be aligned, and the two pointers may not be, which makes a fast version long. We start with correct. Run <code>make dump</code> and find <code>memset</code>:</p>
+  <script type="text/x-code" data-lang="dis" data-tag="make dump" data-note="memset only">
+80000138 <memset>:
+80000138: 00060e63     	beqz	a2, 0x80000154 <memset+0x1c>
+8000013c: 00c50633     	add	a2, a0, a2
+80000140: 00050693     	mv	a3, a0
+80000144: 00168713     	addi	a4, a3, 0x1
+80000148: 00b68023     	sb	a1, 0x0(a3)
+8000014c: 00070693     	mv	a3, a4
+80000150: fec71ae3     	bne	a4, a2, 0x80000144 <memset+0xc>
+80000154: 00008067     	ret
+  </script>
+  <p>A loop: store a byte with <code>sb</code>, step the pointer, compare with the end. Clang worked out the end address once, <code>dst + n</code>, before the loop. There's no call to anything.</p>
+
+  <section class="task" data-id="ch3-task" data-check="ch3-nolibc">
+    <h3>Check it</h3>
+    <p>Run the check again. The test fills and copies buffers with your functions and prints the results, then copies the struct and zeroes the array:</p>
+    <div class="cmd"><span>python3 check.py ch3-nolibc</span></div>
+    <details class="solution"><summary>Both new files, for comparison</summary>
+<!--FILES ch3-nolibc: kstring.h kstring.c-->
+      <script type="text/x-code" data-lang="c" data-title="os/kstring.h" data-src="ch3-nolibc/kstring.h">
+#ifndef KSTRING_H
+#define KSTRING_H
+
+#include <stddef.h>   /* size_t */
+
+void  *memset(void *dst, int c, size_t n);
+void  *memcpy(void *dst, const void *src, size_t n);
+
+#endif
+      </script>
+      <script type="text/x-code" data-lang="c" data-title="os/kstring.c" data-src="ch3-nolibc/kstring.c">
+/* kstring.c: the memory and string functions that C code expects to exist. */
+#include "kstring.h"
+
+void *memset(void *dst, int c, size_t n)
+{
+    unsigned char *d = dst;
+    while (n > 0) {
+        *d++ = (unsigned char)c;
+        n--;
+    }
+    return dst;
+}
+
+void *memcpy(void *dst, const void *src, size_t n)
+{
+    unsigned char *d = dst;
+    const unsigned char *s = src;
+    while (n > 0) {
+        *d++ = *s++;
+        n--;
+    }
+    return dst;
+}
+      </script>
+<!--/FILES-->
+    </details>
+  </section>
+
+  <h2 id="challenges">Challenges</h2>
+  <ol class="challenges">
+    <li><p>Why do <code>memset</code> and <code>memcpy</code> return <code>dst</code>, which the caller already has?</p>
+      <details class="answer"><summary>Answer</summary><p>So a call can be used inside an expression, for example <code>use(memset(buf, 0, n))</code>. That's the only reason. The standard fixed it in 1989, after the functions had been working that way for years. Ours must do the same, because clang's own calls may use the result.</p></details></li>
+    <li><p>Run <code>make dump</code> and find <code>memcpy</code>. How is its loop different from <code>memset</code>'s?</p>
+      <details class="answer"><summary>Answer</summary><p>It has the same shape, plus one load. <code>lbu</code> reads a byte from <code>src</code> (in <code>a1</code>), and <code>sb</code> stores it at <code>dst</code>. Both pointers move on by 1, and the loop stops at <code>dst + n</code>, worked out once before the loop, as in <code>memset</code>. <code>a0</code> is never changed, so it still holds <code>dst</code> for the return.</p></details></li>
+  </ol>
+</main>
+</div>
+<script src="../assets/tutorial.js"></script>
+</body>
+</html>
